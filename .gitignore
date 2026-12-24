@@ -1,0 +1,7 @@
+node_modules/
+dist/
+target/
+app/host/server/public/
+app/desktop/gen/
+*.log
+.DS_Store

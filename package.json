@@ -1,0 +1,22 @@
+{
+  "name": "mcv",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCV - a desktop client for the Basalt server",
+  "scripts": {
+    "dev": "concurrently -n ui,host -c blue,green \"npm:dev:ui\" \"npm:dev:host\"",
+    "dev:ui": "npm --prefix app/host run dev:ui",
+    "dev:host": "npm --prefix app/host run dev:host",
+    "build": "npm --prefix app/host run build",
+    "typecheck": "npm --prefix app/host run typecheck",
+    "test": "npm --prefix app/host run test",
+    "tauri": "npm --prefix app/desktop run tauri",
+    "tauri:dev": "npm --prefix app/desktop run tauri -- dev",
+    "tauri:build": "npm --prefix app/desktop run tauri -- build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0",
+    "concurrently": "^9.1.0"
+  }
+}
