@@ -4,6 +4,7 @@ import { setTraceSender } from "./trace";
 import { Sidebar } from "./components/Sidebar";
 import { SkillsPage } from "./components/SkillsPage";
 import { pickFolder } from "./folderPicker";
+import { exitApp } from "./exitApp";
 import type {
   ApprovalRequest,
   AgentEvent,
@@ -85,6 +86,7 @@ export function App() {
   const [updateVersions, setUpdateVersions] = useState<UpdateVersions>({ mcv: [], basalt: [] });
   const [updateBusy, setUpdateBusy] = useState(false);
   const [basaltProgress, setBasaltProgress] = useState<{ received: number; total: number; etaSeconds: number | null } | null>(null);
+  const [appProgress, setAppProgress] = useState<{ received: number; total: number; etaSeconds: number | null } | null>(null);
   const installedBasalt = (() => {
     const root = config?.basaltRoot ?? "";
     const fromName = /basalt-v(\d+(?:\.\d+)*)/i.exec(root.split(/[\\/]/).filter(Boolean).at(-1) ?? "");
@@ -196,6 +198,21 @@ export function App() {
             clientRef.current?.send({ type: "updates.check" });
             clientRef.current?.send({ type: "updates.versions" });
           }
+          break;
+        case "app.progress":
+          setAppProgress({
+            received: Number(msg.received ?? 0),
+            total: Number(msg.total ?? 0),
+            etaSeconds: msg.etaSeconds ?? null,
+          });
+          break;
+        case "app.installed":
+          setAppProgress(null);
+          if (!msg.ok) setNotice(`Update: ${msg.error ?? "could not download the installer"}`);
+          break;
+        case "app.quit":
+          // The host has the installer ready and waiting for this process to disappear.
+          void exitApp();
           break;
         case "storage.deleted":
           setNotice(msg.ok ? "Model files deleted" : msg.error ?? "Could not delete the model");
@@ -632,6 +649,12 @@ export function App() {
     setTimeout(() => clientRef.current?.send({ type: "basalt.status" }), 4000);
   }
 
+  /** Download the new BBDC release and hand over to its installer; the app quits for the swap. */
+  function installApp(version?: string) {
+    setNotice(version ? `Downloading BBDC ${version}…` : "Downloading the newest BBDC release…");
+    clientRef.current?.send(version ? { type: "app.install", version } : { type: "app.install" });
+  }
+
   function saveSkill(patch: Partial<Skill> & { id?: string }) {
     clientRef.current?.send({ type: "skills.save", id: patch.id ?? "", patch });
   }
@@ -741,9 +764,11 @@ export function App() {
             installedBasalt={installedBasalt}
             versions={updateVersions}
             basaltProgress={basaltProgress}
+            appProgress={appProgress}
             updateBusy={updateBusy}
             onCheckUpdates={checkUpdates}
             onUpdateBasalt={updateBasalt}
+            onInstallApp={installApp}
             ffmpeg={ffmpeg}
             onProbeFfmpeg={probeFfmpeg}
             onInstallFfmpeg={installFfmpeg}

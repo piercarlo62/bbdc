@@ -135,6 +135,11 @@ motion, window transparency, focus reading, and what happens when you answer whi
 Settings → **About**: the app and Basalt versions, *Check now*, a version picker to install or downgrade
 Basalt, an optional GitHub repository to check for BBDC releases, and automatic update checks.
 
+When a newer BBDC release exists, the BBDC row shows **Install update**: it downloads the installer,
+quits the app, installs the new build and starts it again. The button is disabled while the download
+runs or when the running build is already the newest. **Release notes** opens the release page in your
+browser; Basalt installs come from its own *Install* button.
+
 ## 11. Where things live
 
 | Path | Contents |

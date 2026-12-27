@@ -2,12 +2,16 @@ import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
+import pkg from "../package.json";
 import type { UpdateCheck, UpdateComponent } from "./types.js";
 import { ensureDir } from "./paths.js";
 import { runProcess } from "./agent/tools/process.js";
 
-export const MCV_VERSION = "0.1.0";
+/** The app reports its own version; releases keep host/package.json in step with the bundle. */
+export const MCV_VERSION: string = pkg.version;
 export const BASALT_REPO = "jesdga95/basalt";
+/** Where the app looks for its own releases when the user has not set a repository. */
+export const APP_REPO = "piercarlo62/bbdc";
 
 export interface GithubAsset {
   name: string;
@@ -72,7 +76,7 @@ function fetchJson<T>(url: string): Promise<T | null> {
       });
     });
     req.on("error", () => resolve(null));
-    req.setTimeout(8000, () => {
+    req.setTimeout(15_000, () => {
       req.destroy();
       resolve(null);
     });
@@ -99,6 +103,16 @@ export async function ghLatest(repo: string): Promise<GithubRelease | null> {
   return toRelease(await fetchJson<Record<string, unknown>>(`https://api.github.com/repos/${repo}/releases/latest`));
 }
 
+/** GitHub answers slowly or not at all under load; an update is worth a couple of tries. */
+async function ghReleaseWithRetry(repo: string, version?: string): Promise<GithubRelease | null> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const release = version ? await ghReleaseTag(repo, version) : await ghLatest(repo);
+    if (release) return release;
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1200));
+  }
+  return null;
+}
+
 export async function ghReleaseTag(repo: string, version: string): Promise<GithubRelease | null> {
   const tag = version.startsWith("v") ? version : `v${version}`;
   return toRelease(await fetchJson<Record<string, unknown>>(`https://api.github.com/repos/${repo}/releases/tags/${tag}`));
@@ -112,6 +126,43 @@ export async function ghReleases(repo: string, limit = 8): Promise<GithubVersion
     .map((entry) => toRelease(entry))
     .filter((entry): entry is GithubRelease => entry !== null)
     .map((entry) => ({ version: entry.version, url: entry.url, publishedAt: entry.publishedAt }));
+}
+
+export type AppInstallerKind = "nsis" | "msi" | "ps1";
+
+/** Pick the Windows installer out of a release: NSIS setup first, then MSI, then the single-file script. */
+export function installerAsset(assets: GithubAsset[]): { asset: GithubAsset; kind: AppInstallerKind } | null {
+  const pick = (pattern: RegExp, kind: AppInstallerKind) => {
+    const found = assets.find((entry) => pattern.test(entry.name));
+    return found ? { asset: found, kind } : null;
+  };
+  return (
+    pick(/_x64-setup\.exe$/i, "nsis") ??
+    pick(/\.msi$/i, "msi") ??
+    pick(/\.setup\.ps1$/i, "ps1") ??
+    pick(/\.ps1$/i, "ps1")
+  );
+}
+
+/** Download a BBDC release installer into the temp folder, ready to run once the app quits. */
+export async function installAppUpdate(
+  repo: string,
+  version?: string,
+  onProgress?: (received: number, total: number) => void,
+): Promise<{ ok: boolean; version?: string; asset?: string; path?: string; kind?: AppInstallerKind; error?: string }> {
+  try {
+    const owner = repo.trim() || APP_REPO;
+    const release = await ghReleaseWithRetry(owner, version);
+    if (!release) return { ok: false, error: `Could not reach the BBDC releases on GitHub (${owner}).` };
+    const chosen = installerAsset(release.assets);
+    if (!chosen) return { ok: false, error: "No Windows installer in that BBDC release." };
+    const dest = path.join(ensureDir(path.join(os.tmpdir(), "bbdc-update")), chosen.asset.name);
+    await downloadFile(chosen.asset.url, dest, onProgress);
+    if (!fs.existsSync(dest)) return { ok: false, error: "The downloaded installer is missing." };
+    return { ok: true, version: release.version, asset: chosen.asset.name, path: dest, kind: chosen.kind };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** The version of a Basalt install folder: its own name first, then the path. */
@@ -184,10 +235,26 @@ export async function updateBasalt(
   }
 }
 
+/** True only when `latest` is a strictly newer dotted version than `current`. */
+export function isNewerVersion(latest: string, current: string): boolean {
+  const parts = (value: string) =>
+    value
+      .replace(/^v/i, "")
+      .split(".")
+      .map((segment) => Number.parseInt(segment, 10) || 0);
+  const a = parts(latest);
+  const b = parts(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const left = a[i] ?? 0;
+    const right = b[i] ?? 0;
+    if (left !== right) return left > right;
+  }
+  return false;
+}
+
 function compare(current: string, latest: string | null): "current" | "available" | "unavailable" {
   if (!latest) return "unavailable";
-  const norm = (value: string) => value.replace(/^v/, "").trim();
-  return norm(current) === norm(latest) ? "current" : "available";
+  return isNewerVersion(latest, current) ? "available" : "current";
 }
 
 /** The newest published MCV and Basalt releases, compared with what is installed. */

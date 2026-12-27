@@ -8,7 +8,7 @@ import { isInside } from "./agent/tools/registry.js";
 import { kindOfFile, mergeDeliverables, WorkspaceTracker } from "./agent/deliverables.js";
 import { parseMetrics, sampleGpuSensors } from "./monitor.js";
 import { addSkillFolder, createSkill, deleteSkill, listSkills, toggleSkill, updateSkill } from "./skills.js";
-import { BASALT_REPO, checkUpdates, ghReleases, updateBasalt } from "./updates.js";
+import { APP_REPO, BASALT_REPO, checkUpdates, ghReleases, installAppUpdate, updateBasalt } from "./updates.js";
 import { ensureVideoDlls, findBasaltBinary, probeFfmpeg } from "./ffmpeg.js";
 import type { McvConfig } from "./types.js";
 import type { Logger } from "./logger.js";
@@ -23,7 +23,7 @@ import type { SessionManager } from "./agent/sessions.js";
 import type { ChatStore } from "./store.js";
 import { newId } from "./store.js";
 import type { McpHub } from "./agent/mcp/hub.js";
-import { portPath, ensureDir } from "./paths.js";
+import { dataDir, portPath, ensureDir } from "./paths.js";
 import { availableModels, readCatalog } from "./models/catalog.js";
 import {
   boundaryForMessages,
@@ -395,6 +395,36 @@ export class ApiServer {
             send(ws, { type: "config.get", config: publicConfig(this.opts.config) });
           }
           send(ws, { type: "basalt.updated", ...result });
+          return;
+        }
+        case "app.install": {
+          const version = msg.version ? String(msg.version) : undefined;
+          const repo = this.opts.config.update?.repo?.trim() || APP_REPO;
+          const started = Date.now();
+          this.broadcast({ type: "app.progress", received: 0, total: 0, etaSeconds: null });
+          const result = await installAppUpdate(repo, version, (received, total) => {
+            const elapsed = Math.max(0.5, (Date.now() - started) / 1000);
+            const rate = received / elapsed;
+            const etaSeconds = total > 0 ? Math.max(0, Math.round((total - received) / Math.max(1, rate))) : null;
+            this.broadcast({ type: "app.progress", received, total, etaSeconds });
+          });
+          if (result.ok && result.path && result.kind) {
+            // The installer replaces the running exe, so it must start only once the app is gone.
+            // It waits for that itself, then puts the app back. The flag makes the quit reliable
+            // even if the page cannot call a command; the message lets a healthy page do it at once.
+            this.launchAppInstaller(result.path, result.kind);
+            try {
+              fs.writeFileSync(path.join(dataDir(), "quit.flag"), String(Date.now()), "utf8");
+            } catch {
+              /* the page's own quit still applies */
+            }
+            this.opts.logger.info(`app ${result.version} installer ready at ${result.path}; quitting`);
+            this.broadcast({ type: "app.quit" });
+          } else {
+            this.opts.logger.warn(`app update failed: ${result.error ?? "unknown"}`);
+          }
+          send(ws, { type: "app.installed", ok: result.ok, version: result.version, asset: result.asset, error: result.error });
+          this.broadcast({ type: "app.installed", ok: result.ok, version: result.version, asset: result.asset, error: result.error });
           return;
         }
         case "updates.versions": {
@@ -792,6 +822,50 @@ export class ApiServer {
       models,
       logs: this.opts.logger.tail(200),
     };
+  }
+
+  /**
+   * Run the downloaded installer once the app is gone: it replaces the running exe. The wrapper
+   * waits for the app process to disappear, installs silently, then starts the app again. It runs
+   * detached, so the app quitting (which takes the host process tree with it) leaves it alone.
+   */
+  private launchAppInstaller(installer: string, kind: "nsis" | "msi" | "ps1"): void {
+    const appExe = (process.env.MCV_APP_EXE ?? "").trim();
+    const script = path.join(
+      path.dirname(installer),
+      `install-${Date.now()}.ps1`,
+    );
+    // Run the installer with Start-Process -Wait: calling it with `&` from this hidden shell
+    // leaves the installer without an exit code and it never actually installs.
+    const run =
+      kind === "msi"
+        ? String.raw`Start-Process msiexec -ArgumentList '/i',"$installer",'/quiet','/norestart' -Wait`
+        : kind === "ps1"
+          ? String.raw`Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"$installer" -Wait`
+          : String.raw`Start-Process -FilePath "$installer" -ArgumentList '/S' -Wait`;
+    const lines = [
+      `$installer = ${JSON.stringify(installer)}`,
+      `$app = ${JSON.stringify(appExe)}`,
+      `$deadline = (Get-Date).AddSeconds(180)`,
+      `while ((Get-Process -Name bbdc -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 400 }`,
+      `Start-Sleep -Seconds 2`,
+      run,
+      `if ($app -and (Test-Path $app)) { Start-Process $app }`,
+    ];
+    try {
+      fs.writeFileSync(script, lines.join("\n"), "utf8");
+      // `start` puts the wrapper in its own session: it must outlive the app (and the host tree).
+      const child = spawn(
+        "cmd",
+        ["/c", "start", "", "/b", "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script],
+        { stdio: "ignore", windowsHide: true },
+      );
+      child.on("error", () => {
+        this.opts.logger.warn("could not start the app installer wrapper");
+      });
+    } catch (e) {
+      this.opts.logger.warn(`could not schedule the app installer: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** Folder that holds basalt.exe: where Basalt looks for the FFmpeg DLLs. */

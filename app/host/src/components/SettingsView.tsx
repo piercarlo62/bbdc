@@ -15,6 +15,9 @@ import type {
   UpdateVersions,
 } from "../types";
 import { ToolsSettings } from "./ToolsSettings";
+import pkg from "../../package.json";
+
+const APP_VERSION: string = pkg.version;
 
 export type { McpStatus } from "../types";
 
@@ -37,9 +40,11 @@ interface Props {
   installedBasalt: string | null;
   versions: UpdateVersions;
   basaltProgress: { received: number; total: number; etaSeconds: number | null } | null;
+  appProgress: { received: number; total: number; etaSeconds: number | null } | null;
   updateBusy: boolean;
   onCheckUpdates: () => void;
   onUpdateBasalt: (version?: string) => void;
+  onInstallApp: (version?: string) => void;
   ffmpeg: FfmpegStatus | null;
   ffmpegProgress: { phase: string; loaded: number; total: number | null } | null;
   onProbeFfmpeg: () => void;
@@ -145,10 +150,12 @@ export function SettingsView({
   update,
   installedBasalt,
   versions,
-  basaltProgress,
-  updateBusy,
-  onCheckUpdates,
-  onUpdateBasalt,
+    basaltProgress,
+    appProgress,
+    updateBusy,
+    onCheckUpdates,
+    onUpdateBasalt,
+    onInstallApp,
   ffmpeg,
   ffmpegProgress,
   onProbeFfmpeg,
@@ -959,7 +966,7 @@ export function SettingsView({
           <section data-panel="about" data-search="about version basalt running loaded pid error app update check diagnostics privacy logs">
             <h3>About</h3>
             <p className="about-rows">
-              <strong>BBDC 0.1.0</strong>
+              <strong>BBDC {APP_VERSION}</strong>
               {basalt?.running ? <span className="muted"> · Basalt running · pid {basalt.pid}</span> : <span className="muted"> · Basalt stopped</span>}
               {basalt?.loaded ? <span className="muted"> · {basalt.model}</span> : null}
               {basalt?.lastError ? <span className="err"> · {basalt.lastError}</span> : null}
@@ -975,7 +982,7 @@ export function SettingsView({
                       <Icon d={key === "mcv" ? SETTINGS_ICONS.models : SETTINGS_ICONS.tools} size={20} />
                     </span>
                     {(() => {
-                      const installed = key === "basalt" ? (installedBasalt ?? component?.current ?? "none") : (component?.current || "0.1.0");
+                      const installed = key === "basalt" ? (installedBasalt ?? component?.current ?? "none") : (component?.current || APP_VERSION);
                       const label = installed === "none" ? "Not installed" : installed;
                       return (
                         <>
@@ -1007,9 +1014,28 @@ export function SettingsView({
                             >
                               Install
                             </button>
-                          ) : component?.releaseUrl ? (
-                            <a className="link" href={component.releaseUrl} target="_blank" rel="noreferrer">Release</a>
-                          ) : null}
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="primary"
+                                disabled={
+                                  updateBusy ||
+                                  appProgress !== null ||
+                                  component?.status !== "available" ||
+                                  !component?.latest
+                                }
+                                onClick={() => onInstallApp(selections.mcv ?? component?.latest ?? "")}
+                              >
+                                {appProgress ? "Downloading…" : "Install update"}
+                              </button>
+                              {component?.releaseUrl ? (
+                                <a className="link" href={component.releaseUrl} target="_blank" rel="noreferrer">
+                                  Release notes
+                                </a>
+                              ) : null}
+                            </>
+                          )}
                         </>
                       );
                     })()}
@@ -1020,27 +1046,31 @@ export function SettingsView({
             <div className="update-actions">
               <button onClick={onCheckUpdates} disabled={updateBusy}>{updateBusy ? "Checking…" : update ? "Check again" : "Check for updates"}</button>
             </div>
-            {basaltProgress && (
-              <div className="update-progress">
-                <div className="update-progress__track">
-                  <span
-                    style={{
-                      width: `${basaltProgress.total ? Math.min(100, Math.round((basaltProgress.received / basaltProgress.total) * 100)) : 0}%`,
-                    }}
-                  />
+            {(() => {
+              const progress = basaltProgress ?? appProgress;
+              if (!progress) return null;
+              return (
+                <div className="update-progress">
+                  <div className="update-progress__track">
+                    <span
+                      style={{
+                        width: `${progress.total ? Math.min(100, Math.round((progress.received / progress.total) * 100)) : 0}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="update-progress__meta">
+                    <span>{formatBytes(progress.received)} / {formatBytes(progress.total)}</span>
+                    <span>
+                      {progress.etaSeconds === null
+                        ? ""
+                        : progress.etaSeconds <= 0
+                          ? "finishing…"
+                          : `about ${Math.max(1, Math.ceil(progress.etaSeconds / 60))} min left`}
+                    </span>
+                  </div>
                 </div>
-                <div className="update-progress__meta">
-                  <span>{formatBytes(basaltProgress.received)} / {formatBytes(basaltProgress.total)}</span>
-                  <span>
-                    {basaltProgress.etaSeconds === null
-                      ? ""
-                      : basaltProgress.etaSeconds <= 0
-                        ? "finishing…"
-                        : `about ${Math.max(1, Math.ceil(basaltProgress.etaSeconds / 60))} min left`}
-                  </span>
-                </div>
-              </div>
-            )}
+              );
+            })()}
             <div className="setting-row">
               <div className="setting-row__copy">
                 <strong>Check for updates automatically</strong>

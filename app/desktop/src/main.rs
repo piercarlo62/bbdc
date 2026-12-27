@@ -114,6 +114,11 @@ fn spawn(program: &str, args: &[String], cwd: &Path, data_dir: &Path) -> Option<
     cmd.args(args)
         .current_dir(cwd)
         .env("MCV_DATA_DIR", data_dir)
+        // The host needs the app's own path so an update can put it back afterwards.
+        .env(
+            "MCV_APP_EXE",
+            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("")),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -166,6 +171,34 @@ fn wait_for_port(file: &Path, timeout: Duration) -> Option<u16> {
         std::thread::sleep(Duration::from_millis(250));
     }
     None
+}
+
+/// Quit the app. The host schedules the update installer before asking for this.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+/// Watch for the host asking the app to quit (the page may be unable to call a command itself).
+fn watch_quit_flag(app: tauri::AppHandle, data_dir: PathBuf) {
+    let flag = data_dir.join("quit.flag");
+    std::thread::spawn(move || loop {
+        if flag.exists() {
+            let _ = std::fs::remove_file(&flag);
+            app.exit(0);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    });
+}
+
+/// Open a web address in the default browser instead of the webview.
+fn open_external(url: &str) {
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 #[tauri::command]
@@ -256,6 +289,17 @@ fn main() {
                     .min_inner_size(900.0, 600.0)
                     // Hand file drops to the page so the chat can attach them (HTML5 drag events).
                     .disable_drag_drop_handler()
+                    // Links leave the app: open them in the default browser rather than the webview.
+                    .on_navigation(|url| {
+                        let text = url.as_str();
+                        if text.starts_with("http://") || text.starts_with("https://") {
+                            if !text.starts_with("http://127.0.0.1") && !text.starts_with("http://localhost") {
+                                open_external(text);
+                                return false;
+                            }
+                        }
+                        true
+                    })
                     .build()?;
                 }
                 None => {
@@ -264,13 +308,24 @@ fn main() {
                         .title("BBDC")
                         .inner_size(1200.0, 800.0)
                         .disable_drag_drop_handler()
+                        .on_navigation(|url| {
+                            let text = url.as_str();
+                            if text.starts_with("http://") || text.starts_with("https://") {
+                                if !text.starts_with("http://127.0.0.1") && !text.starts_with("http://localhost") {
+                                    open_external(text);
+                                    return false;
+                                }
+                            }
+                            true
+                        })
                         .build()?;
                 }
             }
             app.manage(Arc::new(Mutex::new(HostChild(child))));
+            watch_quit_flag(app.handle().clone(), data_dir.clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![pick_files, pick_folder, save_file, export_file])
+        .invoke_handler(tauri::generate_handler![pick_files, pick_folder, save_file, export_file, quit_app])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(move |app_handle, event| {
