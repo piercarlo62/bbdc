@@ -15,6 +15,7 @@ import type {
   UpdateVersions,
 } from "../types";
 import { ToolsSettings } from "./ToolsSettings";
+import { openLink } from "../openLink";
 import pkg from "../../package.json";
 
 const APP_VERSION: string = pkg.version;
@@ -1030,7 +1031,16 @@ export function SettingsView({
                                 {appProgress ? "Downloading…" : "Install update"}
                               </button>
                               {component?.releaseUrl ? (
-                                <a className="link" href={component.releaseUrl} target="_blank" rel="noreferrer">
+                                <a
+                                  className="link"
+                                  href={component.releaseUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  onClick={(event) => {
+                                    event.preventDefault();
+                                    if (component?.releaseUrl) void openLink(component.releaseUrl);
+                                  }}
+                                >
                                   Release notes
                                 </a>
                               ) : null}

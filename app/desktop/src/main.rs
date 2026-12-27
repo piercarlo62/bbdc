@@ -192,6 +192,14 @@ fn watch_quit_flag(app: tauri::AppHandle, data_dir: PathBuf) {
     });
 }
 
+#[tauri::command]
+fn open_external_url(url: String) {
+    let trimmed = url.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        open_external(trimmed);
+    }
+}
+
 /// Open a web address in the default browser instead of the webview.
 fn open_external(url: &str) {
     let _ = Command::new("cmd")
@@ -325,7 +333,14 @@ fn main() {
             watch_quit_flag(app.handle().clone(), data_dir.clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![pick_files, pick_folder, save_file, export_file, quit_app])
+        .invoke_handler(tauri::generate_handler![
+            pick_files,
+            pick_folder,
+            save_file,
+            export_file,
+            quit_app,
+            open_external_url
+        ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(move |app_handle, event| {

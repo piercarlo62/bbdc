@@ -1,4 +1,5 @@
 import { createElement, type ReactNode } from "react";
+import { openLink } from "../openLink";
 
 /**
  * The small markdown renderer used for assistant answers in the chat.
@@ -36,7 +37,16 @@ function inline(text: string, keyPrefix: string): ReactNode[] {
       const label = token.slice(1, close);
       const href = token.slice(close + 2, -1);
       nodes.push(
-        <a key={key} href={href} target="_blank" rel="noreferrer noopener">
+        <a
+          key={key}
+          href={href}
+          target="_blank"
+          rel="noreferrer noopener"
+          onClick={(event) => {
+            event.preventDefault();
+            void openLink(href);
+          }}
+        >
           {label}
         </a>,
       );
