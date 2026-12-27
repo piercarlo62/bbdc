@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { HostClient, hostUrl } from "./api";
+import { setTraceSender } from "./trace";
+import { Sidebar } from "./components/Sidebar";
+import { SkillsPage } from "./components/SkillsPage";
 import { pickFolder } from "./folderPicker";
 import type {
   ApprovalRequest,
@@ -13,8 +16,13 @@ import type {
   Config,
   DownloadEntry,
   LogLine,
+  FfmpegStatus,
   MonitorSnapshot,
   PreviewArtifact,
+  Skill,
+  StorageInfo,
+  UpdateCheck,
+  UpdateVersions,
   ThinkingLevel,
   ToolCard,
 } from "./types";
@@ -25,9 +33,14 @@ import { MonitorPanel } from "./components/MonitorPanel";
 import { PreviewPanel } from "./components/PreviewPanel";
 import { ApprovalCard } from "./components/ApprovalCard";
 
-type View = "chat" | "settings" | "logs" | "monitor";
+type View = "chat" | "settings" | "logs" | "monitor" | "skills";
 
 const THINKING_LEVELS: ThinkingLevel[] = ["none", "default", "low", "medium", "high", "max"];
+
+function normalizeSkill(skill: Skill): Skill {
+  if (!skill) return skill;
+  return { ...skill, triggers: Array.isArray(skill.triggers) ? skill.triggers : [] };
+}
 
 /** Older chats stored thinking as a boolean; coerce them to a level. */
 function normalizeChat(chat: Chat): Chat {
@@ -54,7 +67,30 @@ export function App() {
   const [checkpointStatus, setCheckpointStatus] = useState<CheckpointStatus | null>(null);
   const [previews, setPreviews] = useState<PreviewArtifact[]>([]);
   const [selectedPreview, setSelectedPreview] = useState<string | null>(null);
+  const [previewWidth, setPreviewWidth] = useState<number | null>(() => {
+    const saved = Number(localStorage.getItem("mcv.previewWidth"));
+    return saved >= 300 && saved <= 900 ? saved : null;
+  });
+  const [awaitingModel, setAwaitingModel] = useState(false);
+  const [ffmpeg, setFfmpeg] = useState<FfmpegStatus | null>(null);
+  const [ffmpegProgress, setFfmpegProgress] = useState<{ phase: string; loaded: number; total: number | null } | null>(null);
+  const ffmpegProgressAt = useRef(0);
+  const previewBoxRef = useRef<HTMLDivElement | null>(null);
+  const resizing = useRef<{ startX: number; startWidth: number } | null>(null);
   const [monitor, setMonitor] = useState<MonitorSnapshot | null>(null);
+  const [skillsList, setSkillsList] = useState<Skill[]>([]);
+  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheck | null>(null);
+  const [updateVersions, setUpdateVersions] = useState<UpdateVersions>({ mcv: [], basalt: [] });
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [basaltProgress, setBasaltProgress] = useState<{ received: number; total: number; etaSeconds: number | null } | null>(null);
+  const installedBasalt = (() => {
+    const root = config?.basaltRoot ?? "";
+    const fromName = /basalt-v(\d+(?:\.\d+)*)/i.exec(root.split(/[\\/]/).filter(Boolean).at(-1) ?? "");
+    if (fromName) return fromName[1];
+    const matches = root.match(/basalt-v(\d+(?:\.\d+)*)/gi) ?? [];
+    return matches.length ? matches[matches.length - 1].replace(/^basalt-v/i, "") : null;
+  })();
   const [view, setView] = useState<View>("chat");
   const [draft, setDraft] = useState<AssistantDraft | null>(null);
   const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number } | null>(null);
@@ -62,6 +98,7 @@ export function App() {
   const [streaming, setStreaming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [newWorkspace, setNewWorkspace] = useState("");
   const clientRef = useRef<HostClient | null>(null);
   const activeId = useRef<string | null>(null);
@@ -71,6 +108,7 @@ export function App() {
   useEffect(() => {
     const client = new HostClient(hostUrl());
     clientRef.current = client;
+    setTraceSender((message) => client.send(message));
     client.connect();
     const off = client.on((msg) => {
       switch (msg.type) {
@@ -81,6 +119,32 @@ export function App() {
           setBasalt(msg.state);
           if (msg.result && !msg.result.ok) setNotice(`Basalt: ${msg.result.error}`);
           break;
+        case "ffmpeg.status":
+          setFfmpeg(msg.status as FfmpegStatus);
+          // A status that says "ready" ends any install, even if its result was missed.
+          if ((msg.status as FfmpegStatus).ready) setFfmpegProgress(null);
+          break;
+        case "ffmpeg.progress":
+          ffmpegProgressAt.current = Date.now();
+          setFfmpegProgress({
+            phase: String(msg.phase ?? "download"),
+            loaded: Number(msg.loaded ?? 0),
+            total: typeof msg.total === "number" ? msg.total : null,
+          });
+          break;
+        case "ffmpeg.result": {
+          const result = msg.result as { ok: boolean; error?: string; copied?: string[] };
+          setFfmpeg(msg.status as FfmpegStatus);
+          setFfmpegProgress(null);
+          setNotice(
+            result.ok
+              ? result.copied?.length
+                ? `Video ready: ${result.copied.length} FFmpeg libraries installed next to Basalt.`
+                : "Video libraries were already in place."
+              : `FFmpeg: ${result.error ?? "could not install"}`,
+          );
+          break;
+        }
         case "logs.line":
           setLogs((prev) => [...prev.slice(-499), msg.line as LogLine]);
           break;
@@ -96,6 +160,44 @@ export function App() {
           break;
         case "monitor.tick":
           setMonitor(msg.snapshot as MonitorSnapshot);
+          break;
+        case "storage.info":
+          setStorageInfo(msg as unknown as StorageInfo);
+          break;
+        case "updates.checked":
+          setUpdateCheck(msg.check as UpdateCheck);
+          break;
+        case "basalt.progress":
+          setBasaltProgress({ received: Number(msg.received ?? 0), total: Number(msg.total ?? 0), etaSeconds: msg.etaSeconds ?? null });
+          break;
+        case "config.get":
+          setConfig(msg.config as Config);
+          break;
+        case "updates.versions":
+          setUpdateVersions({
+            mcv: (msg.mcv as UpdateVersions["mcv"]) ?? [],
+            basalt: (msg.basalt as UpdateVersions["basalt"]) ?? [],
+          });
+          break;
+        case "basalt.updated":
+          setBasaltProgress(null);
+          setNotice(msg.ok ? `Basalt updated to ${msg.version}` : msg.error ?? "Could not update Basalt");
+          if (msg.ok) {
+            clientRef.current?.send({ type: "updates.check" });
+            clientRef.current?.send({ type: "updates.versions" });
+          }
+          break;
+        case "storage.deleted":
+          setNotice(msg.ok ? "Model files deleted" : msg.error ?? "Could not delete the model");
+          break;
+        case "skills.list":
+          setSkillsList(((msg.skills as Skill[]) ?? []).map(normalizeSkill));
+          break;
+        case "skills.saved":
+          setNotice(msg.skill ? `Skill “${(msg.skill as Skill).name}” saved` : null);
+          break;
+        case "skills.added":
+          setNotice(msg.ok ? "Skill added" : msg.error ?? "Could not add the skill folder");
           break;
         case "mcp.status":
           setMcp(msg.servers as McpStatus[]);
@@ -125,6 +227,24 @@ export function App() {
         case "chat.get":
           if (msg.chat?.id === activeId.current) setChat(normalizeChat(msg.chat as Chat));
           break;
+        case "chat.rewound": {
+          const rewound = normalizeChat(msg.chat as Chat);
+          activeId.current = rewound.id;
+          setChat(rewound);
+          setChats((msg.chats as Chat[]) ?? []);
+          setDraft(null);
+          setToolCards({});
+          setStreaming(false);
+          setView("chat");
+          setNotice(
+            msg.restored
+              ? "Rewound: later messages removed and the workspace put back to this point."
+              : "Rewound: later messages removed. No checkpoint existed for this point, so the files were not changed.",
+          );
+          const prompt = typeof msg.prompt === "string" && msg.prompt.trim() ? msg.prompt : null;
+          setComposerSeed(prompt ? { text: prompt, nonce: Date.now() } : null);
+          break;
+        }
         case "checkpoints.status":
           if (msg.chatId === activeId.current) setCheckpointStatus(msg as unknown as CheckpointStatus);
           break;
@@ -154,6 +274,10 @@ export function App() {
           break;
         case "error":
           setNotice(msg.message);
+          // A refused or failed send must leave the composer usable again.
+          setStreaming(false);
+          setDraft(null);
+          setToolCards({});
           break;
       }
     });
@@ -168,6 +292,53 @@ export function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (view !== "skills") return;
+    clientRef.current?.send({ type: "skills.list" });
+  }, [view]);
+
+  useEffect(() => {
+    clientRef.current?.send({ type: "ffmpeg.probe" });
+  }, [config?.basaltRoot]);
+
+  // On a (re)connect, ask for the FFmpeg state so a stale spinner clears.
+  useEffect(() => {
+    const timer = setInterval(() => clientRef.current?.send({ type: "ffmpeg.status" }), 30_000);
+    clientRef.current?.send({ type: "ffmpeg.status" });
+    return () => clearInterval(timer);
+  }, [config?.basaltRoot]);
+
+  // Keep the model list's download rows in step even if a broadcast was missed.
+  useEffect(() => {
+    const timer = setInterval(() => clientRef.current?.send({ type: "downloads.status" }), 3000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // An install that stops reporting is not a stuck install: re-read the status.
+  useEffect(() => {
+    if (!ffmpegProgress) return;
+    const timer = setInterval(() => {
+      if (Date.now() - ffmpegProgressAt.current > 60_000) {
+        setFfmpegProgress(null);
+        clientRef.current?.send({ type: "ffmpeg.status" });
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [ffmpegProgress]);
+
+  // A new models folder (or Basalt root) means the packs on disk changed: re-scan.
+  useEffect(() => {
+    clientRef.current?.send({ type: "models.available" });
+  }, [config?.modelsFolder, config?.basaltRoot]);
+
+  useEffect(() => {
+    if (view !== "settings") return;
+    clientRef.current?.send({ type: "storage.info" });
+    clientRef.current?.send({ type: "updates.versions" });
+    if (config?.update?.autoCheck) checkUpdates();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, config?.modelsFolder]);
 
   useEffect(() => {
     if (view !== "monitor") return;
@@ -189,8 +360,24 @@ export function App() {
         if (ev.call) {
           setToolCards((cards) => ({
             ...cards,
-            [ev.call!.id]: { id: ev.call!.id, name: ev.call!.name, args: "", status: "running" },
+            [ev.call!.id]: {
+              id: ev.call!.id,
+              name: ev.call!.name,
+              args: "",
+              status: "running",
+              startedAt: Date.now(),
+            },
           }));
+        }
+        break;
+      case "tool_output":
+        if (ev.call && ev.text) {
+          setToolCards((cards) => {
+            const card = cards[ev.call!.id];
+            if (!card) return cards;
+            const output = `${card.output ?? ""}${ev.text}`;
+            return { ...cards, [ev.call!.id]: { ...card, output: output.slice(-6000) } };
+          });
         }
         break;
       case "tool_args":
@@ -206,7 +393,15 @@ export function App() {
           setToolCards((cards) => {
             const card = cards[ev.call!.id];
             const args = typeof ev.call!.arguments === "string" ? ev.call!.arguments : JSON.stringify(ev.call!.arguments ?? {});
-            return { ...cards, [ev.call!.id]: { ...(card ?? { id: ev.call!.id, name: ev.call!.name, args, status: "running" }), name: ev.call!.name, args } };
+            let timeoutMs: number | undefined;
+            if (ev.call!.name === "shell") {
+              try {
+                timeoutMs = Number(JSON.parse(args).timeoutMs) || undefined;
+              } catch {
+                /* no budget given */
+              }
+            }
+            return { ...cards, [ev.call!.id]: { ...(card ?? { id: ev.call!.id, name: ev.call!.name, args, status: "running", startedAt: Date.now() }), name: ev.call!.name, args, timeoutMs } };
           });
         }
         break;
@@ -230,6 +425,8 @@ export function App() {
         break;
       case "error":
         setStreaming(false);
+        setDraft(null);
+        setToolCards({});
         setNotice(ev.message ?? "turn failed");
         break;
     }
@@ -288,10 +485,6 @@ export function App() {
     clientRef.current?.send({ type: "checkpoints.restore", chatId, hash });
   }
 
-  function initRepo(chatId: string) {
-    clientRef.current?.send({ type: "checkpoints.init", chatId });
-  }
-
   function openPreview(artifact: PreviewArtifact) {
     setPreviews((current) => {
       const at = current.findIndex((a) => a.id === artifact.id);
@@ -310,6 +503,44 @@ export function App() {
       return next;
     });
   }
+
+  function beginResize(event: React.PointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const current = previewWidth ?? previewBoxRef.current?.getBoundingClientRect().width ?? 520;
+    resizing.current = { startX: event.clientX, startWidth: current };
+    document.body.classList.add("resizing");
+    window.addEventListener("pointermove", onResizeMove);
+    window.addEventListener("pointerup", endResize, { once: true });
+  }
+
+  function onResizeMove(event: PointerEvent) {
+    const state = resizing.current;
+    if (!state) return;
+    const next = Math.min(900, Math.max(300, state.startWidth - (event.clientX - state.startX)));
+    setPreviewWidth(Math.round(next));
+  }
+
+  function endResize() {
+    resizing.current = null;
+    document.body.classList.remove("resizing");
+    window.removeEventListener("pointermove", onResizeMove);
+    setPreviewWidth((width) => {
+      if (width) localStorage.setItem("mcv.previewWidth", String(width));
+      return width;
+    });
+  }
+
+  useEffect(() => () => {
+    window.removeEventListener("pointermove", onResizeMove);
+    window.removeEventListener("pointerup", endResize);
+  }, []);
+
+  // "Starting…" stays until the weights are in memory or the attempt failed.
+  const modelStarting = !!basalt?.loading || awaitingModel;
+  useEffect(() => {
+    if (!awaitingModel) return;
+    if (basalt?.loaded || basalt?.lastError) setAwaitingModel(false);
+  }, [awaitingModel, basalt?.loaded, basalt?.lastError]);
 
   async function browseWorkspace() {
     const picked = await pickFolder(newWorkspace || config?.workspaceRoot);
@@ -346,9 +577,6 @@ export function App() {
     clientRef.current?.send({ type: "chat.setModel", chatId, model });
   }
 
-  function setThinking(chatId: string, level: ThinkingLevel) {
-    clientRef.current?.send({ type: "chat.setThinking", chatId, thinking: level });
-  }
 
   function respondApproval(decision: "allow" | "deny" | "allow_always") {
     if (!approval) return;
@@ -364,12 +592,52 @@ export function App() {
     clientRef.current?.send({ type: "downloads.start", id });
   }
 
+  /** Re-read the catalog and the models folder (also fires when either path changes). */
+  function scanModels() {
+    clientRef.current?.send({ type: "models.available" });
+  }
+
   function resumeDownload(id: string) {
     clientRef.current?.send({ type: "downloads.resume", id });
   }
 
   function mcpAction() {
     clientRef.current?.send({ type: "mcp.restart" });
+  }
+
+  function deleteModel(name: string) {
+    clientRef.current?.send({ type: "storage.delete", name });
+  }
+
+  function checkUpdates() {
+    setUpdateBusy(true);
+    clientRef.current?.send({ type: "updates.check" });
+    clientRef.current?.send({ type: "updates.versions" });
+    setTimeout(() => setUpdateBusy(false), 1200);
+  }
+
+  function updateBasalt(version?: string) {
+    setNotice(version ? `Installing Basalt ${version}…` : "Downloading the newest Basalt release…");
+    clientRef.current?.send(version ? { type: "basalt.install", version } : { type: "basalt.update" });
+    setTimeout(() => clientRef.current?.send({ type: "basalt.status" }), 4000);
+  }
+
+  function saveSkill(patch: Partial<Skill> & { id?: string }) {
+    clientRef.current?.send({ type: "skills.save", id: patch.id ?? "", patch });
+  }
+
+  function toggleSkill(id: string, enabled: boolean) {
+    clientRef.current?.send({ type: "skills.toggle", id, enabled });
+  }
+
+  function deleteSkill(id: string) {
+    clientRef.current?.send({ type: "skills.delete", id });
+  }
+
+  function addSkillFolder() {
+    void pickFolder().then((dir) => {
+      if (dir) clientRef.current?.send({ type: "skills.add", dir });
+    });
   }
 
   function controlModel(kind: "load" | "unload" | "sleep" | "wake", model?: string) {
@@ -384,30 +652,59 @@ export function App() {
     clientRef.current?.send({ type });
   }
 
+  function probeFfmpeg() {
+    clientRef.current?.send({ type: "ffmpeg.probe" });
+  }
+
+  function installFfmpeg() {
+    setNotice("Looking for FFmpeg libraries…");
+    clientRef.current?.send({ type: "ffmpeg.install" });
+  }
+
+  /** Same thing as Settings → Models → Basalt server → Start selected. */
+  function loadSelectedModel() {    if (!basalt?.running) {
+      setAwaitingModel(true);
+      basaltAction("start");
+      return;
+    }
+    setAwaitingModel(true);
+    const selected = (config?.models ?? []).find((model) => model.selected !== false);
+    controlModel("load", selected?.alias || "");
+  }
+
   return (
-    <div className="app">
-      <aside className="sidebar">
-        <div className="brand">MCV</div>
-        <button className="primary" onClick={openNewChat}>New chat</button>
-        <div className="chat-list">
-          {chats.map((c) => (
-            <button
-              key={c.id}
-              className={`chat-item ${c.id === activeId.current ? "active" : ""}`}
-              onClick={() => selectChat(c.id)}
-              title={c.workspace}
-            >
-              <span className="chat-title">{c.title || "New chat"}</span>
-              <span className="chat-meta">{c.mode}{c.model ? ` · ${c.model}` : ""}</span>
-            </button>
-          ))}
-        </div>
-        <div className="side-footer">
-          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}>Settings</button>
-          <button className={view === "monitor" ? "active" : ""} onClick={() => setView("monitor")}>Monitor</button>
-          <button className={view === "logs" ? "active" : ""} onClick={() => setView("logs")}>Logs</button>
-        </div>
-      </aside>
+    <div
+      className={`app${config?.appearance?.theme === "light" ? " light" : ""}`}
+      data-density={config?.appearance?.density ?? "comfortable"}
+      data-motion={config?.appearance?.motion ?? "full"}
+      data-focus={config?.appearance?.focusReading ? "true" : "false"}
+      data-reply={config?.appearance?.replyWidth ?? "comfortable"}
+      data-transparency={config?.appearance?.transparency ?? "opaque"}
+      style={
+        {
+          "--content-size": `${config?.appearance?.readingSize ?? 14}px`,
+          "--app-font": `'${config?.appearance?.font ?? "Segoe UI"}', system-ui, sans-serif`,
+          zoom: String(config?.appearance?.uiScale ?? 1),
+        } as CSSProperties
+      }
+    >
+      <Sidebar
+        chats={chats}
+        activeId={activeId.current}
+        view={view}
+        basalt={basalt}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        onSelect={(id) => selectChat(id)}
+        onNewChat={openNewChat}
+        onView={(next) => setView(next)}
+        onControlModel={(kind) => (kind === "load" ? loadSelectedModel() : controlModel("unload"))}
+        modelStarting={modelStarting}
+        loadsModel={
+          (config?.models ?? []).find((model) => model.alias && basalt?.model === model.alias)?.alias ??
+          (config?.models[0]?.alias ?? basalt?.model ?? null)
+        }
+      />
       <main className="main">
         {view === "settings" && config && (
           <SettingsView
@@ -422,13 +719,47 @@ export function App() {
             onMcp={mcpAction}
             onDownload={downloadModel}
             onResume={resumeDownload}
+            onScanModels={scanModels}
             onPickFolder={pickFolder}
+            storage={storageInfo}
+            onDeleteModel={deleteModel}
+            update={updateCheck}
+            installedBasalt={installedBasalt}
+            versions={updateVersions}
+            basaltProgress={basaltProgress}
+            updateBusy={updateBusy}
+            onCheckUpdates={checkUpdates}
+            onUpdateBasalt={updateBasalt}
+            ffmpeg={ffmpeg}
+            onProbeFfmpeg={probeFfmpeg}
+            onInstallFfmpeg={installFfmpeg}
+            ffmpegProgress={ffmpegProgress}
+            onOpenLogs={() => setView("logs")}
+            onClose={() => setView("chat")}
           />
         )}
         {view === "monitor" && (
           <MonitorPanel snapshot={monitor} basalt={basalt} onRefresh={() => clientRef.current?.send({ type: "monitor.tick" })} onControl={controlModel} />
         )}
-        {view === "logs" && <LogsPanel logs={logs} basalt={basalt} onControl={controlModel} />}
+        {view === "logs" && <LogsPanel logs={logs} basalt={basalt} />}
+        {view === "skills" && (
+          <SkillsPage
+            skills={skillsList}
+            workspaces={Array.from(
+              new Map(
+                chats.map((chat) => [
+                  chat.workspace,
+                  { id: chat.workspace, name: chat.workspace.split(/[\\/]/).filter(Boolean).pop() || chat.workspace },
+                ]),
+              ).values(),
+            )}
+            onSave={saveSkill}
+            onToggle={toggleSkill}
+            onDelete={deleteSkill}
+            onAddFolder={addSkillFolder}
+            onRefresh={() => clientRef.current?.send({ type: "skills.list" })}
+          />
+        )}
         {view === "chat" && (
           <div className="chat-layout">
           <div className="chat-main">
@@ -437,7 +768,6 @@ export function App() {
             draft={draft}
             toolCards={toolCards}
             streaming={streaming}
-            notice={notice}
             config={config}
             basalt={basalt}
             checkpoints={checkpoints}
@@ -445,9 +775,9 @@ export function App() {
             onSend={sendMessage}
             onStop={stopChat}
             onClearNotice={() => setNotice(null)}
+            whileBusy={config?.appearance?.whileBusy ?? "wait"}
             onPatch={patchChat}
             onSetModel={setModel}
-            onSetThinking={setThinking}
             onRename={renameChat}
             onDelete={deleteChat}
             onBranch={(chatId, index) => branchChat(chatId, index, false)}
@@ -456,7 +786,6 @@ export function App() {
             onRefreshCheckpoints={refreshCheckpoints}
             onCreateCheckpoint={createCheckpoint}
             onRestoreCheckpoint={restoreCheckpoint}
-            onInitRepo={initRepo}
             onPreview={openPreview}
           />
           </div>
@@ -464,9 +793,36 @@ export function App() {
         )}
       </main>
       {view === "chat" && previews.length > 0 && (
-        <PreviewPanel items={previews} selected={selectedPreview} onSelect={setSelectedPreview} onCloseTab={closePreviewTab} />
+        <>
+          <div
+            className="preview-resize"
+            role="separator"
+            aria-orientation="vertical"
+            title="Drag to resize · double-click to reset"
+            onPointerDown={beginResize}
+            onDoubleClick={() => setPreviewWidth(null)}
+          />
+          <div className="preview-wrap" ref={previewBoxRef} style={previewWidth ? { width: `${previewWidth}px` } : undefined}>
+            <PreviewPanel items={previews} selected={selectedPreview} onSelect={setSelectedPreview} onCloseTab={closePreviewTab} />
+          </div>
+        </>
+      )}
+      {notice && (
+        <div className="app-notice" onClick={() => setNotice(null)}>
+          {notice} <span className="notice-x">×</span>
+        </div>
       )}
       {approval && <ApprovalCard approval={approval} onRespond={respondApproval} />}
+      {view === "chat" && config?.appearance?.focusReading && (
+        <button
+          type="button"
+          className="focus-exit"
+          onClick={() => saveConfig({ appearance: { ...config.appearance, focusReading: false } })}
+          title="Exit focus reading"
+        >
+          Exit focus
+        </button>
+      )}
       {newChatOpen && (
         <div className="approval-backdrop">
           <div className="approval-card">

@@ -7,8 +7,13 @@ export interface ChatCompletionRequest {
   stream: boolean;
   session_id?: string;
   reasoning_effort?: string;
+  reasoning_budget_tokens?: number;
   chat_template_kwargs?: { enable_thinking?: boolean };
   temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  repetition_penalty?: number;
+  seed?: number;
   max_tokens?: number;
   signal?: AbortSignal;
 }

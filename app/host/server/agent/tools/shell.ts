@@ -338,6 +338,25 @@ export function classifyCommand(command: string): Classification {
   return { readOnly: true, reason: "read-only pipeline" };
 }
 
+/**
+ * The assistant must not stop processes by name: `Get-Process python | Stop-Process`
+ * also kills the Python interpreter Basalt serves this chat from, which ends the turn
+ * and unloads the model. Only a kill aimed at an exact PID is allowed.
+ */
+export function refusesProcessKill(command: string): boolean {
+  const text = command.trim().toLowerCase();
+  if (!/(stop-process|taskkill|pkill|killall|\bkill\b|\bterminate\b|\bkill\.exe\b)/.test(text)) return false;
+  // Precise targets: Stop-Process -Id 12345, taskkill /PID 12345, kill 12345.
+  if (/(?:-id|--pid|\/pid)\s*=?\s*\d{2,}/.test(text)) return false;
+  if (/(^|[\s;&|(])kill\s+\d{2,}(\s|$)/.test(text)) return false;
+  return true;
+}
+
+export const PROCESS_KILL_REFUSAL =
+  "refused: this stops processes without naming an exact PID. Stopping python, basalt or node " +
+  "by name also stops the Basalt server this chat runs on and unloads the model. Stop the exact " +
+  "PID you started instead (Stop-Process -Id <pid>, taskkill /PID <pid>).";
+
 export function defaultShell(): "powershell" | "cmd" | "bash" | "sh" {
   if (process.platform === "win32") return "powershell";
   if (process.platform === "darwin") return "bash";
@@ -368,11 +387,18 @@ export async function runShell(
   ctx: ToolContext,
 ): Promise<{ ok: boolean; content: string; classification: Classification }> {
   const classification = classifyCommand(args.command);
+  if (refusesProcessKill(args.command)) {
+    return {
+      ok: false,
+      content: PROCESS_KILL_REFUSAL,
+      classification: { readOnly: false, reason: "process kill refused" },
+    };
+  }
   const shell = args.shell ?? defaultShell();
   const { cmd, args: cmdArgs } = shellInvocation(shell, args.command);
   const cwd = args.cwd ? path.resolve(ctx.workspace, args.cwd) : ctx.workspace;
   const timeoutMs = Math.min(Math.max(args.timeoutMs ?? 120_000, 1000), 3_600_000);
-  const result = await runProcess(cmd, cmdArgs, { cwd, timeoutMs, signal: ctx.signal });
+  const result = await runProcess(cmd, cmdArgs, { cwd, timeoutMs, signal: ctx.signal, onOutput: ctx.onOutput });
   const stdout = cap(result.stdout);
   const stderr = cap(result.stderr);
   const parts: string[] = [];

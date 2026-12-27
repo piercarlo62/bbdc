@@ -8,6 +8,8 @@ export interface RunOptions {
   input?: string;
   /** Kill the whole tree on timeout/abort (Windows taskkill /T, POSIX group). */
   tree?: boolean;
+  /** Live chunks of output, so a long command shows progress instead of looking stuck. */
+  onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
 }
 
 export interface RunResult {
@@ -75,10 +77,14 @@ export function runProcess(command: string, args: string[], options: RunOptions 
     };
 
     child.stdout?.on("data", (buf: Buffer) => {
-      stdout += buf.toString("utf8");
+      const text = buf.toString("utf8");
+      stdout += text;
+      options.onOutput?.(text, "stdout");
     });
     child.stderr?.on("data", (buf: Buffer) => {
-      stderr += buf.toString("utf8");
+      const text = buf.toString("utf8");
+      stderr += text;
+      options.onOutput?.(text, "stderr");
     });
     child.on("error", (err) => {
       stderr += `\n${err.message}\n`;

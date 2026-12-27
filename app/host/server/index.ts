@@ -4,7 +4,7 @@ import { BasaltLifecycle } from "./basalt/lifecycle.js";
 import { applyTools, createToolRegistry } from "./agent/tools/index.js";
 import { McpHub } from "./agent/mcp/hub.js";
 import { Downloads } from "./models/downloads.js";
-import { create as createCheckpoint, status as checkpointStatus } from "./agent/checkpoints.js";
+import { create as createCheckpoint } from "./agent/checkpoints.js";
 import { AgentLoop } from "./agent/loop.js";
 import { SessionManager } from "./agent/sessions.js";
 import { ChatStore } from "./store.js";
@@ -12,6 +12,8 @@ import { ApiServer } from "./api.js";
 import type { ApprovalDecision, ApprovalRequest, BasaltState, LogLine, McvConfig } from "./types.js";
 
 let config: McvConfig = loadConfig();
+logger.info(`basalt root: ${config.basaltRoot || "(not found)"} · models folder: ${config.modelsFolder}`);
+logger.setTrace(config.debugTrace?.enabled && config.debugTrace?.dir ? config.debugTrace.dir : null);
 const lifecycle = new BasaltLifecycle(config, logger);
 const hub = new McpHub(logger, () => config);
 const downloads = new Downloads(logger);
@@ -41,13 +43,13 @@ const loop = new AgentLoop({
   prepareTurn: async () => {
     await hub.startAll();
     applyTools(registry, config, hub);
+    const names = registry.list().map((tool) => tool.name);
+    logger.info(`tools for turn (${names.length}): ${names.join(", ")}`);
   },
-  maybeCheckpoint: async (chat) => {
+  maybeCheckpoint: async (chat, label) => {
     if (!config.checkpoints.enabled) return;
-    const status = await checkpointStatus(chat.workspace);
-    if (!status.repo || status.tracked === 0) return;
-    const result = await createCheckpoint(chat.workspace, "");
-    if (result.ok) logger.info(`checkpoint ${result.hash?.slice(0, 8) ?? "?"} in ${chat.workspace}`);
+    const result = await createCheckpoint(chat.id, chat.workspace, label, chat.messages.length);
+    if (result.ok) logger.info(`checkpoint ${result.hash?.slice(0, 8) ?? "?"} (${label}) for chat ${chat.id}`);
   },
 });
 
@@ -68,8 +70,17 @@ const api = new ApiServer({
   reloadConfig: (next: McvConfig) => {
     config = next;
     saveConfig(next);
+    logger.setTrace(next.debugTrace?.enabled && next.debugTrace?.dir ? next.debugTrace.dir : null);
     lifecycle.setConfig(next);
     registry = createToolRegistry(next, logger, hub);
+    // A server added or edited here comes up by itself; Restart MCP stays for forcing a re-read.
+    void hub
+      .startAll()
+      .then(() => {
+        applyTools(registry, next, hub);
+        broadcast({ type: "mcp.status", servers: hub.status() });
+      })
+      .catch((e: unknown) => logger.warn(`mcp start after config change failed: ${e instanceof Error ? e.message : String(e)}`));
     logger.info("configuration saved");
     return next;
   },
@@ -81,6 +92,22 @@ downloads.onChange = () => broadcast({ type: "downloads.status", downloads: down
 
 logger.subscribe((line: LogLine) => broadcast({ type: "logs.line", line }));
 lifecycle.subscribe((state: BasaltState) => broadcast({ type: "basalt.state", state }));
+
+// The configured tool servers start with the app, so nothing waits for the first chat message.
+void (async () => {
+  try {
+    await hub.startAll();
+    applyTools(registry, config, hub);
+    const summary = hub
+      .status()
+      .map((server) => `${server.name}${server.ready ? "" : ` (${server.error ?? "not started"})`}`)
+      .join(", ");
+    logger.info(`mcp servers: ${summary || "none configured"}`);
+    broadcast({ type: "mcp.status", servers: hub.status() });
+  } catch (e) {
+    logger.warn(`mcp start failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+})();
 
 let shuttingDown = false;
 async function shutdown(code = 0): Promise<void> {

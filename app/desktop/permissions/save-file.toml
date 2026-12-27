@@ -1,0 +1,10 @@
+# App commands the frontend invokes.
+[[permission]]
+identifier = "allow-save-file"
+description = "Enables the save_file command."
+commands.allow = ["save_file"]
+
+[[permission]]
+identifier = "deny-save-file"
+description = "Denies the save_file command."
+commands.deny = ["save_file"]

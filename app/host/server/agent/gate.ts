@@ -36,6 +36,7 @@ export function decide(
   mode: GateMode,
   classification: { readOnly: boolean; reason: string },
 ): GateDecision {
+  if (mode === "chat") return { action: "deny", reason: "chat only: tools are off", readOnly: false };
   if (mode === "bypass") return { action: "allow", reason: "bypass mode", readOnly: classification.readOnly };
   if (mode === "plan") {
     if (classification.readOnly) return { action: "allow", reason: classification.reason, readOnly: true };

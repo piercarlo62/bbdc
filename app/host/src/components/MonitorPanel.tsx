@@ -1,4 +1,7 @@
+import { useState, type ReactNode } from "react";
 import type { BasaltState, MonitorSnapshot } from "../types";
+import { saveTextFile } from "../folderPicker";
+import { trace } from "../trace";
 
 interface Props {
   snapshot: MonitorSnapshot | null;
@@ -7,98 +10,335 @@ interface Props {
   onControl: (kind: "load" | "unload" | "sleep" | "wake", model?: string) => void;
 }
 
-function field(obj: Record<string, unknown> | null | undefined, key: string): string {
-  if (!obj || typeof obj !== "object") return "—";
-  const value = obj[key];
-  if (value === null || value === undefined) return "—";
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
+const fmt = (value: number | null | undefined, digits = 0): string =>
+  value === null || value === undefined || !Number.isFinite(value)
+    ? "—"
+    : value.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits });
+
+const gb = (bytes: number | null | undefined): string => (bytes === null || bytes === undefined ? "—" : fmt(bytes / 1e9, 1));
+
+function Icon({ d, size = 18 }: { d: string; size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
 }
 
-export function MonitorPanel({ snapshot, basalt, onRefresh, onControl }: Props) {
+const ICONS = {
+  gauge: "M12 21a9 9 0 1 0-9-9 M12 12l5-5",
+  gpu: "M4 5h16v12H4z M8 9h8v6H8z M12 9v6",
+  layers: "M12 3l9 5-9 5-9-5z M3 13l9 5 9-5",
+  cpu: "M7 7h10v10H7z M10 10h4v4h-4z M9 3v3 M15 3v3 M9 18v3 M15 18v3 M3 9h3 M3 15h3 M18 9h3 M18 15h3",
+  thermometer: "M14 14V5a2 2 0 0 0-4 0v9a4 4 0 1 0 4 0z",
+  bolt: "M13 2L4 14h6l-1 8 9-12h-6z",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 7v5l4 2",
+  link: "M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1 M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1",
+  disk: "M6 2h12v20H6z M9 18h6",
+};
+
+function Metric({
+  label,
+  icon,
+  value,
+  unit,
+  sub,
+  secondary,
+  ratio,
+}: {
+  label: string;
+  icon: string;
+  value: ReactNode;
+  unit?: string;
+  sub: ReactNode;
+  secondary?: ReactNode;
+  ratio?: number | null;
+}) {
+  const pct = ratio === null || ratio === undefined || !Number.isFinite(ratio) ? null : Math.max(0, Math.min(100, ratio));
+  return (
+    <section className="metric-card">
+      <div className="metric-card__label">
+        <Icon d={icon} size={18} />
+        <span>{label}</span>
+        <span className="metric-card__source">{pct === null ? "Unavailable" : "Measured"}</span>
+      </div>
+      <div className="metric-card__reading">
+        <div>
+          <div className="metric-card__value">
+            {value}
+            {unit ? <span className="metric-card__unit">{unit}</span> : null}
+          </div>
+          <div className="metric-card__sub">{sub}</div>
+        </div>
+        {secondary}
+      </div>
+      <div className="metric-card__bar">
+        {pct === null ? null : <span style={{ width: `${pct}%` }} />}
+      </div>
+    </section>
+  );
+}
+
+export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
+  const [view, setView] = useState<"overview" | "detailed">("overview");
   const health = snapshot?.health ?? null;
   const status = snapshot?.status ?? null;
-  const models = Array.isArray(snapshot?.models) ? (snapshot?.models as Array<Record<string, unknown>>) : [];
+  const metrics = snapshot?.prometheus ?? null;
+  const loading = Boolean(health?.loading);
+  const phaseRaw = (status?.phase as string | null | undefined) ?? null;
+  const phase = loading ? "loading" : phaseRaw === "reading" ? "reading" : phaseRaw === "generating" || phaseRaw === "thinking" ? "generating" : "idle";
+  const phaseLabel = loading
+    ? "Loading"
+    : phase === "reading"
+      ? "Reading"
+      : phase === "generating"
+        ? "Generating"
+        : "Idle";
+  const progress = loading
+    ? Number(health?.percent ?? 0)
+    : phase === "generating"
+      ? Math.min(100, Math.round(Number(status?.pct ?? 0)))
+      : 0;
+  const modelLabel = basalt?.loaded ? basalt.model : "No model loaded";
+  const statusDetail =
+    phase === "reading" && Number(status?.prompt_tokens ?? 0)
+      ? `${fmt(Number(status?.prompt_tokens ?? 0))} tokens read`
+      : phase === "generating"
+        ? `${fmt(Number(status?.generated ?? 0))} tokens${Number(status?.tokens_per_s ?? 0) ? ` · ${fmt(Number(status?.tokens_per_s), 1)} tok/s` : ""}`
+        : "";
+
+  const vramUsed = metrics?.vramUsedBytes ?? null;
+  const vramTotal = metrics?.vramTotalBytes ?? null;
+  const ramUsed = metrics?.ramUsedBytes ?? null;
+  const ramTotal = metrics?.ramTotalBytes ?? null;
+  // The engine reports utilization either as a 0…1 ratio or as a percentage.
+  const rawUtil = metrics?.gpuUtil ?? null;
+  const gpuUtil = rawUtil === null ? null : rawUtil <= 1 ? rawUtil * 100 : rawUtil;
+  let gpuLimit: number | null = null;
+  try {
+    const raw = JSON.parse(snapshot?.metrics ?? "null") as { hardware?: { gpus?: Array<{ power_limit?: number }> } } | null;
+    gpuLimit = Number(raw?.hardware?.gpus?.[0]?.power_limit) || null;
+  } catch {
+    gpuLimit = null;
+  }
+  const vramRatio = vramUsed !== null && vramTotal ? (vramUsed / vramTotal) * 100 : null;
+  const ramRatio = ramUsed !== null && ramTotal ? (ramUsed / ramTotal) * 100 : null;
+  const contextUsed = metrics?.kvUsedTokens ?? null;
+  const contextMax = metrics?.maxContextTokens ?? null;
+  const contextRatio = contextUsed !== null && contextMax ? (contextUsed / contextMax) * 100 : null;
+
+  const saveSnapshot = async () => {
+    trace("monitor-save-snapshot: click");
+    try {
+      const res = await fetch("/api/monitor/export");
+      trace("monitor-save-snapshot: response", { status: res.status, ok: res.ok });
+      if (!res.ok) return;
+      const saved = await saveTextFile("monitor-snapshot.json", await res.text());
+      trace("monitor-save-snapshot: saved", { saved });
+    } catch (e) {
+      trace("monitor-save-snapshot: error", e instanceof Error ? e.message : String(e));
+      window.alert(`Save snapshot failed:\n${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   return (
     <div className="monitor">
       <div className="monitor-head">
-        <h2>Realtime monitor</h2>
-        <div className="row">
-          <button onClick={onRefresh}>Refresh</button>
-          <button onClick={() => onControl("load", basalt?.model ?? undefined)}>Load</button>
-          <button onClick={() => onControl("unload")}>Unload</button>
-          <button onClick={() => onControl("sleep")}>Sleep</button>
-          <button onClick={() => onControl("wake")}>Wake</button>
-          <span className="hint">
-            {basalt?.running ? "running" : "stopped"} · {basalt?.loaded ? `loaded ${basalt.model}` : "unloaded"} ·
-            pid {basalt?.pid ?? "—"}
-          </span>
+        <div className="monitor-head__title">
+          <h2>Monitor</h2>
+          <span className="monitor-head__model">{modelLabel}</span>
+        </div>
+        <div className="monitor-head__actions">
+          <div className="seg">
+            <button type="button" className={view === "overview" ? "active" : ""} onClick={() => setView("overview")}>Overview</button>
+            <button type="button" className={view === "detailed" ? "active" : ""} onClick={() => setView("detailed")}>Detailed</button>
+          </div>
+          <button type="button" onClick={() => void saveSnapshot()}>Save snapshot</button>
+          <button type="button" onClick={onRefresh}>Refresh</button>
         </div>
       </div>
 
-      <div className="cards">
-        <div className="card">
-          <h3>Health</h3>
-          <dl>
-            <dt>status</dt><dd>{field(health, "status")}</dd>
-            <dt>model</dt><dd>{field(health, "model")}</dd>
-            <dt>loaded</dt><dd>{field(health, "loaded")}</dd>
-            <dt>loading</dt><dd>{field(health, "loading")}</dd>
-            <dt>context</dt><dd>{field(health, "max_context")}</dd>
-            <dt>percent</dt><dd>{field(health, "percent")}</dd>
-            <dt>swap</dt><dd>{field(health, "swap")}</dd>
-          </dl>
+      <section className="card monitor-state">
+        <div className="monitor-state__head">
+          <h3>Model state</h3>
+          <span className={`pill pill--${phase}`}>{phaseLabel}</span>
         </div>
-        <div className="card">
-          <h3>Status</h3>
-          <dl>
-            <dt>state</dt><dd>{field(status, "state")}</dd>
-            <dt>phase</dt><dd>{field(status, "phase")}</dd>
-            <dt>tool</dt><dd>{field(status, "tool")}</dd>
-            <dt>slots</dt><dd>{Array.isArray(status?.slots) ? status?.slots.length : "—"}</dd>
-            <dt>generated</dt><dd>{field(status, "generated")}</dd>
-            <dt>prompt ms</dt><dd>{field(status, "prompt_ms")}</dd>
-            <dt>rate</dt><dd>{field(status, "rate")}</dd>
-          </dl>
+        <div className="monitor-state__reading">
+          <span>{phase === "idle" ? "Waiting for a request" : phaseLabel}</span>
+          <span className="muted">{statusDetail}</span>
         </div>
-        <div className="card">
-          <h3>Models</h3>
-          {models.length === 0 && <p className="hint">server not running</p>}
-          {models.map((m, i) =>
-            m && typeof m === "object" ? (
-              <div key={i} className="monitor-model">
-                <span>{field(m as Record<string, unknown>, "id")}</span>
-                <span className="hint">{String(JSON.stringify((m as Record<string, unknown>).status ?? {}))}</span>
-                {(m as Record<string, unknown>).parked_mib != null && (
-                  <span className="hint">parked {String((m as Record<string, unknown>).parked_mib)} MiB</span>
-                )}
-              </div>
-            ) : null,
-          )}
+        <div className="progress">
+          <span style={{ width: `${progress}%` }} />
         </div>
-      </div>
+      </section>
 
-      <div className="card">
-        <h3>Metrics</h3>
-        <pre className="metrics">
-          {snapshot?.metrics == null
-            ? "server not running"
-            : String(typeof snapshot.metrics === "string" ? snapshot.metrics : JSON.stringify(snapshot.metrics))}
-        </pre>
-      </div>
-
-      <div className="card">
-        <h3>Logs</h3>
-        <div className="log-list small">
-          {(snapshot?.logs ?? []).map((line, i) => (
-            <div key={i} className={`log-line ${line.level}`}>
-              <span className="log-ts">{new Date(line.ts).toLocaleTimeString()}</span>
-              <span className="log-level">{line.level.toUpperCase()}</span>
-              <span className="log-text">{line.text}</span>
+      <div className="monitor-metrics">
+        <Metric
+          label="Speed"
+          icon={ICONS.gauge}
+          value={fmt(metrics?.decodeTps ?? null, 1)}
+          unit={metrics?.decodeTps !== null && metrics?.decodeTps !== undefined ? "tok/s" : ""}
+          sub="Decode"
+          secondary={
+            <div>
+              <div className="metric-card__value">{fmt(metrics?.prefillTps ?? null, 1)}</div>
+              <div className="metric-card__sub">Prefill</div>
             </div>
-          ))}
-        </div>
+          }
+        />
+        <Metric
+          label="GPU load"
+          icon={ICONS.gpu}
+          value={fmt(gpuUtil)}
+          unit={gpuUtil === null ? "" : "%"}
+          sub={metrics?.gpuName ?? "GPU utilization"}
+          ratio={gpuUtil}
+        />
+        <Metric
+          label="VRAM"
+          icon={ICONS.layers}
+          value={gb(vramUsed)}
+          unit={vramTotal ? `/ ${gb(vramTotal)} GB` : "GB"}
+          sub="GPU memory"
+          ratio={vramRatio}
+        />
+        <Metric
+          label="CPU"
+          icon={ICONS.cpu}
+          value={fmt(metrics?.cpuLoad ?? null)}
+          unit={metrics?.cpuLoad !== null && metrics?.cpuLoad !== undefined ? "%" : ""}
+          sub="Processor load"
+          ratio={metrics?.cpuLoad ?? null}
+        />
+        {view === "detailed" && <Metric label="GPU temp" icon={ICONS.thermometer} value={fmt(metrics?.gpuTemp ?? null)} unit={metrics?.gpuTemp !== null && metrics?.gpuTemp !== undefined ? "°C" : ""} sub={metrics?.gpuName ?? "GPU temperature"} ratio={metrics?.gpuTemp !== null && metrics?.gpuTemp !== undefined ? (metrics.gpuTemp / 90) * 100 : null} />}
+        {view === "detailed" && <Metric label="Power" icon={ICONS.bolt} value={fmt(metrics?.gpuPower ?? null)} unit={metrics?.gpuPower !== null && metrics?.gpuPower !== undefined ? "W" : ""} sub="GPU power draw" ratio={metrics?.gpuPower !== null && metrics?.gpuPower !== undefined ? (metrics.gpuPower / (gpuLimit ?? 150)) * 100 : null} />}
+        {view === "detailed" && (
+          <Metric
+            label="PCIe"
+            icon={ICONS.link}
+            value={fmt(metrics?.pcieRxMbps ?? null, 1)}
+            unit={metrics?.pcieRxMbps !== null && metrics?.pcieRxMbps !== undefined ? "MB/s" : ""}
+            sub={`receive · transmit ${fmt(metrics?.pcieTxMbps ?? null, 1)} MB/s`}
+          />
+        )}
+        {view === "detailed" && (
+          <Metric
+            label="Disk read"
+            icon={ICONS.disk}
+            value={fmt(metrics?.diskReadMbps ?? null, 1)}
+            unit={metrics?.diskReadMbps !== null && metrics?.diskReadMbps !== undefined ? "MB/s" : ""}
+            sub="Read throughput"
+          />
+        )}
+        {view === "detailed" && (
+          <Metric
+            label="GPU clock"
+            icon={ICONS.clock}
+            value={fmt(metrics?.gpuClock ?? null)}
+            unit={metrics?.gpuClock !== null && metrics?.gpuClock !== undefined ? "MHz" : ""}
+            sub="GPU core clock"
+          />
+        )}
+        {view === "detailed" && (
+          <Metric
+            label="Energy since start"
+            icon={ICONS.bolt}
+            value={metrics?.energyWh === null || metrics?.energyWh === undefined ? "—" : metrics.energyWh >= 1000 ? fmt(metrics.energyWh / 1000, 2) : fmt(metrics.energyWh, 1)}
+            unit={metrics?.energyWh === null || metrics?.energyWh === undefined ? "" : metrics.energyWh >= 1000 ? "kWh" : "Wh"}
+            sub="GPU power draw"
+          />
+        )}
       </div>
+
+      {view === "detailed" && (
+        <section className="card monitor-cache">
+          <div className="section-toolbar">
+            <h3>Conversation cache</h3>
+            <span className="muted small">
+              {metrics?.cacheParked !== null && metrics?.cacheParked !== undefined
+                ? `${fmt(metrics.cacheParked)} parked${metrics.cacheBytes !== null && metrics.cacheBytes !== undefined ? ` · ${gb(metrics.cacheBytes)} GB` : ""}`
+                : "No parked conversations"}
+            </span>
+          </div>
+          <dl className="monitor-cache-facts">
+            <div>
+              <dt>Last request</dt>
+              <dd>
+                {metrics?.prefixHitTokens !== null && metrics?.prefixHitTokens !== undefined && metrics?.prefixQueryTokens !== null && metrics?.prefixQueryTokens !== undefined
+                  ? `${fmt(metrics.prefixHitTokens)} of ${fmt(metrics.prefixQueryTokens)} prompt tokens reused`
+                  : "Reuse not reported"}
+              </dd>
+            </div>
+            <div>
+              <dt>Reused since start</dt>
+              <dd>{metrics?.prefixHitTokens !== null && metrics?.prefixHitTokens !== undefined ? `${fmt(metrics.prefixHitTokens)} tokens` : "—"}</dd>
+            </div>
+          </dl>
+          <p className="hint">Cache details appear when the engine reports prompt reuse.</p>
+        </section>
+      )}
+
+      {view === "detailed" && (
+        <div className="monitor-context-requests">
+          <section className="card context-fill">
+            <h3>Context fill</h3>
+            <div className="context-fill__gauge">
+              <svg viewBox="0 0 36 36" className="context-gauge">
+                <circle cx="18" cy="18" r="15.9" className="context-gauge__track" />
+                <circle
+                  cx="18"
+                  cy="18"
+                  r="15.9"
+                  className="context-gauge__fill"
+                  strokeDasharray={`${contextRatio ?? 0} 100`}
+                  transform="rotate(-90 18 18)"
+                />
+              </svg>
+              <div className="context-gauge__label">
+                <strong>{contextRatio === null ? "—" : `${Math.round(contextRatio)}%`}</strong>
+                <small>{contextUsed !== null && contextMax !== null ? `${fmt(contextUsed)} / ${fmt(contextMax)}` : "No recorded request usage"}</small>
+              </div>
+            </div>
+            <div className="bar-reading">
+              <span>System RAM</span>
+              <span className="muted">{ramUsed !== null && ramTotal !== null ? `${gb(ramUsed)} / ${gb(ramTotal)} GB` : "—"}</span>
+            </div>
+            <div className="progress">
+              <span style={{ width: `${ramRatio ?? 0}%` }} />
+            </div>
+          </section>
+
+          <section className="card recent-requests">
+            <h3>Recent requests</h3>
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Status</th>
+                  <th className="num">Prompt</th>
+                  <th className="num">Output</th>
+                  <th className="num">Tok/s</th>
+                  <th className="num">Duration</th>
+                </tr>
+              </thead>
+              <tbody>
+                {phase === "idle" ? (
+                  <tr><td colSpan={6} className="muted">No requests yet</td></tr>
+                ) : (
+                  <tr>
+                    <td>{new Date().toLocaleTimeString()}</td>
+                    <td>{phaseLabel}</td>
+                    <td className="num">{fmt(Number(status?.prompt_tokens ?? 0))}</td>
+                    <td className="num">{fmt(Number(status?.generated ?? 0))}</td>
+                    <td className="num">{fmt(Number(status?.tokens_per_s ?? 0), 1)}</td>
+                    <td className="num">{status?.elapsed_s ? `${fmt(Number(status.elapsed_s), 1)}s` : "—"}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

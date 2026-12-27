@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SseAssembler, parseSseBuffer } from "../server/agent/sse.js";
+import { SseAssembler, extractToolMarkup, parseSseBuffer } from "../server/agent/sse.js";
 import type { AgentEvent } from "../server/types.js";
 
 function feed(raw: string, assembler: SseAssembler, split = 7): AgentEvent[] {
@@ -71,5 +71,33 @@ describe("SSE tool-call assembly", () => {
   it("ignores non-JSON and DONE events", () => {
     const { chunks } = parseSseBuffer("data: not json\n\ndata: [DONE]\n\ndata: {\"a\":1}\n\n");
     expect(chunks).toEqual([{ a: 1 }]);
+  });
+});
+
+describe("text tool markup fallback", () => {
+  it("parses a written-out tool call into a real call and cleans the text", () => {
+    const text =
+      "Cerco la sitemap.\n<tool_call>\n<function=mcp__Playwright__browser_navigate>\n<parameter=url>\nhttps://seedcamp.com/sitemap.xml\n</parameter>\n</function>\n</tool_call>";
+    const { content, calls } = extractToolMarkup(text);
+    expect(content).toBe("Cerco la sitemap.");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].name).toBe("mcp__Playwright__browser_navigate");
+    expect(JSON.parse(calls[0].arguments as string)).toEqual({ url: "https://seedcamp.com/sitemap.xml" });
+  });
+
+  it("parses several calls and JSON parameters", () => {
+    const text =
+      '<tool_call><function=read_file><parameter=path>"a.ts"</parameter><parameter=offset>2</parameter></function></tool_call>' +
+      "<tool_call><function=grep><parameter=pattern>x</parameter></function></tool_call>";
+    const { content, calls } = extractToolMarkup(text);
+    expect(content).toBe("");
+    expect(calls.map((call) => call.name)).toEqual(["read_file", "grep"]);
+    expect(JSON.parse(calls[0].arguments as string)).toEqual({ path: "a.ts", offset: 2 });
+  });
+
+  it("leaves ordinary answers alone", () => {
+    const { content, calls } = extractToolMarkup("Ho finito, ecco il riassunto.");
+    expect(content).toBe("Ho finito, ecco il riassunto.");
+    expect(calls).toHaveLength(0);
   });
 });

@@ -1,12 +1,13 @@
 {
-  "name": "mcv-host",
+  "name": "bbdc-host",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "MCV host: loopback HTTP + WebSocket server, Basalt lifecycle, agent loop, tools",
+  "description": "BBDC host: loopback HTTP + WebSocket server, Basalt lifecycle, agent loop, tools",
   "scripts": {
     "dev:ui": "vite",
     "dev:host": "tsx watch server/index.ts",
+    "prebuild": "node -e \"require('node:fs').rmSync('server/public/assets',{recursive:true,force:true})\"",
     "build": "vite build",
     "build:host": "esbuild server/index.ts --bundle --platform=node --format=cjs --target=node20 --outfile=dist/host/index.cjs",
     "typecheck": "tsc --noEmit",
@@ -16,6 +17,7 @@
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
+    "highlight.js": "^11.13.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {

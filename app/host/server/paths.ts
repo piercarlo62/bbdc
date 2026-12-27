@@ -41,6 +41,11 @@ export function logsDir(dir: string = dataDir()): string {
   return path.join(dir, "logs");
 }
 
+/** Per-chat snapshot git repositories (one per chat, outside the workspace). */
+export function snapshotsDir(dir: string = dataDir()): string {
+  return path.join(dir, "snapshots");
+}
+
 export function workspaceDefault(): string {
   const env = process.env.MCV_WORKSPACE;
   if (env && env.trim()) return path.resolve(env);

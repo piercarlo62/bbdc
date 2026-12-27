@@ -22,9 +22,19 @@ export const fileSize = (bytes: number): string => {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 };
 
+const PREVIEW_REASONS: Record<string, string> = {
+  "outside-root": "this file is outside the chat folder",
+  "not-found": "file not found — it may have been moved or deleted",
+  unreadable: "the file could not be read",
+  binary: "no preview for this kind of binary file",
+};
+
 export async function previewOf(workspace: string, file: { abs: string; name: string }): Promise<PreviewArtifact> {
   const res = await fetch(`/api/files/preview?path=${encodeURIComponent(file.abs)}&root=${encodeURIComponent(workspace)}`);
-  if (!res.ok) throw new Error("this file has no preview");
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(PREVIEW_REASONS[body?.error ?? ""] ?? "this file has no preview");
+  }
   const a = (await res.json()) as {
     kind: string;
     name: string;
@@ -42,7 +52,11 @@ export async function previewOf(workspace: string, file: { abs: string; name: st
   if (a.kind === "markdown" && a.text !== undefined) return { id, kind: "markdown", title, content: a.text };
   if (a.kind === "csv" && a.text !== undefined) return { id, kind: "table", title, content: a.text };
   if (a.text !== undefined) return { id, kind: "code", title, content: a.text };
-  throw new Error("this file has no preview");
+  throw new Error(
+    a.kind === "other"
+      ? "no preview for this kind of binary file"
+      : "this file has no preview — its contents could not be read",
+  );
 }
 
 function Icon({ d, size = 14 }: { d: string; size?: number }) {
@@ -74,11 +88,13 @@ function Plusminus({ added, removed }: { added: number; removed: number }) {
 interface Props {
   file: Deliverable;
   workspace: string;
+  /** Every version of this file seen during the chat, oldest first. */
+  history?: Deliverable[];
   onPreview: (artifact: PreviewArtifact) => void;
   onAttach: (abs: string) => void;
 }
 
-export function FileCard({ file, workspace, onPreview, onAttach }: Props) {
+export function FileCard({ file, workspace, history, onPreview, onAttach }: Props) {
   const [menu, setMenu] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -169,6 +185,16 @@ export function FileCard({ file, workspace, onPreview, onAttach }: Props) {
         </div>
       )}
       {error && <p className="fcard__error">{error}</p>}
+      {history && history.length > 1 && (
+        <div className="fcard__history" title={history.map((entry) => `${fileSize(entry.size)} · +${entry.added} −${entry.removed}`).join("\n")}>
+          {history.map((entry, index) => (
+            <span key={`${entry.abs}-${index}`}>
+              {index + 1}. {entry.status === "created" ? "created" : entry.status === "changed" ? "edited" : "touched"}
+              {entry.added || entry.removed ? ` +${entry.added} −${entry.removed}` : ""}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

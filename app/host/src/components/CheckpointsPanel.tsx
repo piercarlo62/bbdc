@@ -6,7 +6,6 @@ interface Props {
   enabled: boolean;
   onCreate: () => void;
   onRestore: (hash: string) => void;
-  onInit: () => void;
   onRefresh: () => void;
 }
 
@@ -16,12 +15,11 @@ export function CheckpointsPanel(props: Props) {
       <div className="row">
         <strong>Checkpoints</strong>
         <button onClick={props.onRefresh}>Refresh</button>
-        <button onClick={props.onCreate} disabled={!props.enabled || !props.status?.repo}>
+        <button onClick={props.onCreate} disabled={!props.enabled}>
           Checkpoint now
         </button>
-        {!props.status?.repo && <button onClick={props.onInit}>Init git repo</button>}
       </div>
-      {!props.enabled && <p className="hint">Enable checkpoints in Settings to save one before every turn.</p>}
+      {!props.enabled && <p className="hint">Enable checkpoints in Settings to save one around every turn.</p>}
       {props.status?.repo && (
         <p className="hint">{props.status.tracked} changed · {props.status.untracked} untracked</p>
       )}
@@ -43,7 +41,10 @@ export function CheckpointsPanel(props: Props) {
         ))}
         {props.checkpoints.length === 0 && <p className="hint">No checkpoints yet.</p>}
       </div>
-      <p className="hint">Restore puts tracked files back to that checkpoint; files added later are left alone.</p>
+      <p className="hint">
+        A private git repository is created automatically for this chat and a checkpoint is saved before and after
+        every turn. Restore puts the workspace back to that checkpoint, removing files a later checkpoint added.
+      </p>
     </div>
   );
 }

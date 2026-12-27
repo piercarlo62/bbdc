@@ -1,4 +1,51 @@
-export type GateMode = "manual" | "plan" | "bypass";
+export type GateMode = "chat" | "manual" | "plan" | "bypass";
+
+export interface UpdateComponent {
+  current: string;
+  latest: string | null;
+  status: "current" | "available" | "unavailable" | "error";
+  message: string;
+  releaseUrl?: string;
+}
+
+export interface UpdateCheck {
+  checkedAt: string;
+  mcv: UpdateComponent;
+  basalt: UpdateComponent;
+}
+
+export interface UpdateSettings {
+  autoCheck: boolean;
+  /** owner/name of the MCV GitHub repository; empty disables the app update check. */
+  repo: string;
+  lastCheck?: UpdateCheck | null;
+}
+
+export interface AppearanceSettings {
+  theme: "dark" | "light";
+  font: string;
+  readingSize: number;
+  uiScale: number;
+  replyWidth: "comfortable" | "wide" | "full";
+  density: "comfortable" | "compact";
+  motion: "full" | "reduced";
+  transparency: "opaque" | "translucent";
+  focusReading: boolean;
+  whileBusy: "wait" | "queue";
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  body: string;
+  triggers: string[];
+  enabled: boolean;
+  onlyIn: string | null;
+  source: "created" | "added";
+  createdAt: number;
+  updatedAt: number;
+}
 
 export type ThinkingLevel = "none" | "default" | "low" | "medium" | "high" | "max";
 
@@ -47,6 +94,7 @@ export interface MonitorSnapshot {
   health: Record<string, unknown> | null;
   status: Record<string, unknown> | null;
   metrics: string | null;
+  prometheus?: import("./monitor.js").MonitorMetrics | null;
   models: unknown[];
   logs: LogLine[];
 }
@@ -59,9 +107,9 @@ export interface McvServerConfig {
 }
 
 export type McpServerConfig =
-  | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string; disabled?: boolean }
-  | { url: string; headers?: Record<string, string>; disabled?: boolean }
-  | { disabled: boolean };
+  | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string; description?: string; disabled?: boolean }
+  | { url: string; headers?: Record<string, string>; description?: string; disabled?: boolean }
+  | { description?: string; disabled: boolean };
 
 export interface CustomToolConfig {
   name: string;
@@ -83,8 +131,14 @@ export interface McvConfig {
   toolGroupsOff: string[];
   blockedFolders: string[];
   workspaceRoot: string;
-  web: { provider: string; key: string };
+  web: { provider: string; key: string; withoutAsking: boolean };
+  /** Browser automation. MCV drives the Playwright MCP server when one is configured. */
+  browser: { enabled: boolean };
   checkpoints: { enabled: boolean };
+  appearance: AppearanceSettings;
+  update: UpdateSettings;
+  /** Detailed step-by-step trace written to a file when enabled. */
+  debugTrace: { enabled: boolean; dir: string };
   chat: {
     mode: GateMode;
     useTools: boolean;
@@ -106,6 +160,8 @@ export type ToolName =
   | "list_files"
   | "glob"
   | "grep"
+  | "web_search"
+  | "fetch_page"
   | "todo_write";
 
 export interface ToolSchema {
@@ -132,6 +188,7 @@ export type AgentEvent =
   | { kind: "tool_start"; call: ToolCall }
   | { kind: "tool_args"; call: ToolCall; text: string }
   | { kind: "tool_call"; call: ToolCall }
+  | { kind: "tool_output"; call: ToolCall; text: string }
   | { kind: "tool_result"; call: ToolCall; result: ToolResult }
   | { kind: "done"; finish: string; rounds: number }
   | { kind: "error"; message: string };
@@ -179,6 +236,15 @@ export interface Deliverable {
   removed: number;
 }
 
+export interface ChatResponseSettings {
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  repetitionPenalty?: number;
+  seed?: number;
+  maxTokens?: number;
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
@@ -199,20 +265,33 @@ export interface Chat {
   mode: GateMode;
   useTools: boolean;
   thinking: ThinkingLevel;
+  thinkingBudget?: number;
+  response?: ChatResponseSettings;
   model: string | null;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
 }
 
+/** The last request's own numbers, as printed by the server (`s1 done pp=… tg=… 17.9t/s`). */
+export interface BasaltStats {
+  promptTokens: number;
+  generated: number;
+  tps: number | null;
+  at: number;
+}
+
 export interface BasaltState {
   running: boolean;
   loaded: boolean;
+  /** True while the weights are being read into memory. */
+  loading: boolean;
   model: string | null;
   port: number | null;
   pid: number | null;
   health: Record<string, unknown> | null;
   lastError: string | null;
+  stats: BasaltStats | null;
 }
 
 export interface LogLine {

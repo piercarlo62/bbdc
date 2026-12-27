@@ -17,13 +17,14 @@ import type { BasaltClient } from "../basalt/client.js";
 import type { ToolContext, ToolRegistry } from "./tools/registry.js";
 import type { SessionManager } from "./sessions.js";
 import { blockedMention, classifyName, decide, deniedResult } from "./gate.js";
+import { listSkills } from "../skills.js";
 import { cap } from "./tools/process.js";
 import { mergeDeliverables, WorkspaceTracker } from "./deliverables.js";
 import { newId } from "../store.js";
-import { SseAssembler, parseSseBuffer } from "./sse.js";
+import { SseAssembler, extractToolMarkup, parseSseBuffer } from "./sse.js";
 import { maybeCompact } from "./compaction.js";
 
-export const MAX_ROUNDS = 8;
+export const MAX_ROUNDS = 100;
 
 export interface LoopDeps {
   config: McvConfig;
@@ -37,8 +38,8 @@ export interface LoopDeps {
   save: (chat: Chat) => void;
   /** Refresh dynamic tools (MCP) before a turn. */
   prepareTurn?: () => Promise<void>;
-  /** Git checkpoint before a turn when enabled. */
-  maybeCheckpoint?: (chat: Chat) => Promise<void>;
+  /** Git checkpoint around a turn when enabled. */
+  maybeCheckpoint?: (chat: Chat, label: string) => Promise<void>;
 }
 
 interface Streamed {
@@ -67,7 +68,7 @@ function toFileUrl(file: string): string {
   return "file:///" + normalized;
 }
 
-export function systemPrompt(chat: Chat, config: McvConfig): string {
+export function systemPrompt(chat: Chat, config: McvConfig, tools?: string[]): string {
   const blocked = (config.blockedFolders ?? []).join(", ") || "none";
   return [
     "You are MCV, a local agentic assistant talking to the Basalt inference server.",
@@ -76,8 +77,23 @@ export function systemPrompt(chat: Chat, config: McvConfig): string {
     `Blocked folders (never read or write): ${blocked}`,
     `Attachments are copied to ${config.chat.attachmentsDir.trim() || `${chat.workspace}/attachments`} and can be read there with the file tools.`,
     `Today: ${new Date().toISOString().slice(0, 10)}.`,
+    tools?.length
+      ? `Available tools: ${tools.join(", ")}. Call them with the function-calling interface — never write a tool call as text.`
+      : "No extra tools are connected right now.",
+    skillLine(config),
     "Use the tools to inspect and change the workspace. Keep answers concise and factual.",
   ].join("\n");
+}
+
+/** The saved skills, when the Skills switch is on: the model picks one that fits. */
+function skillLine(config: McvConfig): string {
+  if ((config.toolGroupsOff ?? []).includes("skills")) return "";
+  const skills = listSkills()
+    .filter((skill) => skill.enabled !== false && skill.description)
+    .slice(0, 20);
+  if (!skills.length) return "";
+  const list = skills.map((skill) => `${skill.name} — ${skill.description}`).join("; ");
+  return `Saved skills (use the instructions of one when it fits the task): ${list}.`;
 }
 
 export class AgentLoop {
@@ -86,8 +102,16 @@ export class AgentLoop {
   async runTurn(chat: Chat, text: string, attachments: Attachment[] = []): Promise<void> {
     const session = this.deps.sessions.get(chat.id);
     if (session.busy) {
-      this.deps.emit(chat.id, { kind: "error", message: "this chat is already running" });
-      return;
+      // A turn the person stopped must never block the chat for good.
+      if (session.abort?.signal.aborted) {
+        this.deps.logger.warn(`chat ${chat.id}: clearing a busy flag left by a stopped turn`);
+        session.busy = false;
+        session.abort = null;
+      } else {
+        this.deps.logger.warn(`chat ${chat.id}: refused a new turn while one is running`);
+        this.deps.emit(chat.id, { kind: "error", message: "this chat is already running" });
+        return;
+      }
     }
     const client = this.deps.getClient();
     if (!client) {
@@ -97,46 +121,51 @@ export class AgentLoop {
     session.busy = true;
     session.abort = new AbortController();
     const signal = session.abort.signal;
+    const tracker = new WorkspaceTracker(chat.workspace);
     try {
-      await this.deps.prepareTurn?.();
-    } catch (e) {
-      this.deps.logger.warn(`tool refresh failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    chat.messages.push({ role: "user", content: text, attachments: attachments.length ? attachments : undefined, ts: Date.now() });
-    chat.updatedAt = Date.now();
-    this.deps.save(chat);
-    try {
-      await this.deps.maybeCheckpoint?.(chat);
-    } catch (e) {
-      this.deps.logger.warn(`checkpoint failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    try {
-      await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save);
-    } catch (e) {
-      this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    const attachmentsDir = this.deps.config.chat.attachmentsDir.trim() || path.join(chat.workspace, "attachments");
-    const tracker = new WorkspaceTracker(chat.workspace, [attachmentsDir]);
-    tracker.snapshot();
-    try {
-      await this.runLoop(chat, client, signal, tracker);
-    } catch (e) {
-      if (!signal.aborted) {
-        const message = e instanceof Error ? e.message : String(e);
-        this.deps.logger.error(`turn failed: ${message}`);
-        this.deps.emit(chat.id, { kind: "error", message });
+      try {
+        await this.deps.prepareTurn?.();
+      } catch (e) {
+        this.deps.logger.warn(`tool refresh failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      chat.messages.push({ role: "user", content: text, attachments: attachments.length ? attachments : undefined, ts: Date.now() });
+      chat.updatedAt = Date.now();
+      this.deps.save(chat);
+      try {
+        await this.deps.maybeCheckpoint?.(chat, "before");
+      } catch (e) {
+        this.deps.logger.warn(`checkpoint failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      try {
+        await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save);
+      } catch (e) {
+        this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      tracker.snapshot();
+      try {
+        await this.runLoop(chat, client, signal, tracker);
+      } catch (e) {
+        if (!signal.aborted) {
+          const message = e instanceof Error ? e.message : String(e);
+          this.deps.logger.error(`turn failed: ${message}`);
+          this.deps.emit(chat.id, { kind: "error", message });
+        }
       }
     } finally {
       session.busy = false;
       session.abort = null;
       chat.updatedAt = Date.now();
-      const swept = tracker.sweep();
-      if (swept.length) {
-        const target =
-          [...chat.messages].reverse().find((m) => m.role === "assistant" && m.toolCalls?.length) ?? chat.messages.at(-1);
-        if (target && target.role === "assistant") target.deliverables = mergeDeliverables(target.deliverables, swept);
+      try {
+        await this.deps.maybeCheckpoint?.(chat, "after");
+      } catch (e) {
+        this.deps.logger.warn(`checkpoint failed: ${e instanceof Error ? e.message : String(e)}`);
       }
-      this.deps.save(chat);
+      this.sweepDeliverables(chat, tracker);
+      try {
+        this.deps.save(chat);
+      } catch (e) {
+        this.deps.logger.error(`could not save the chat: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
   }
 
@@ -146,7 +175,8 @@ export class AgentLoop {
   }
 
   private buildMessages(chat: Chat): unknown[] {
-    const messages: unknown[] = [{ role: "system", content: systemPrompt(chat, this.deps.config) }];
+    const tools = this.deps.registry.list().map((tool) => tool.name);
+    const messages: unknown[] = [{ role: "system", content: systemPrompt(chat, this.deps.config, tools) }];
     for (const message of chat.messages) messages.push(this.toApiMessage(message));
     return messages;
   }
@@ -203,9 +233,23 @@ export class AgentLoop {
   private async runLoop(chat: Chat, client: BasaltClient, signal: AbortSignal, tracker: WorkspaceTracker): Promise<void> {
     let round = 0;
     let correctedMarkup = false;
+    let lastRefusedKey = "";
     while (true) {
       if (signal.aborted) return;
-      const useTools = chat.useTools && round < MAX_ROUNDS;
+      // Tools stay available for the whole turn; MAX_ROUNDS only bounds how long a runaway may go.
+      const allowTools = chat.useTools && chat.mode !== "chat";
+      const useTools = allowTools && round < MAX_ROUNDS;
+      // A very long turn can outgrow the context on its own, so compact inside the loop too.
+      if (round > 0 && this.deps.config.chat.compaction.enabled) {
+        try {
+          await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save);
+        } catch (e) {
+          this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      this.deps.logger.info(
+        `request tools: ${useTools ? this.deps.registry.list().map((tool) => tool.name).join(", ") : "(off)"}`,
+      );
       const modelName = chat.model ?? this.deps.getModel();
       const modelConfig =
         this.deps.config.models.find((m) => (m.alias || path.basename(m.model)) === modelName) ??
@@ -224,11 +268,30 @@ export class AgentLoop {
         stream: true,
         session_id: chat.sessionId,
         reasoning_effort: reasoningEffort,
+        reasoning_budget_tokens: chat.thinkingBudget ?? 0,
+        temperature: chat.response?.temperature,
+        top_p: chat.response?.topP,
+        top_k: chat.response?.topK,
+        repetition_penalty: chat.response?.repetitionPenalty,
+        seed: chat.response?.seed,
+        max_tokens: chat.response?.maxTokens,
         chat_template_kwargs: { enable_thinking: enableThinking },
         signal,
       });
-      const streamed = await this.consume(res, chat, signal);
+      const assembled = await this.consume(res, chat, signal);
       if (signal.aborted) return;
+      // A model that writes its tool call as text instead of a native tool_call gets parsed here,
+      // so a long run does not stop on "your tool call was not parsed".
+      const markup = extractToolMarkup(assembled.content);
+      const streamed: Streamed = markup.calls.length
+        ? {
+            ...assembled,
+            content: markup.content,
+            calls: [...assembled.calls, ...markup.calls],
+            finish: "tool_calls",
+            deadMarkup: /<tool_call>|<function=/.test(markup.content),
+          }
+        : assembled;
       chat.messages.push({
         role: "assistant",
         content: streamed.content,
@@ -238,11 +301,18 @@ export class AgentLoop {
       });
       this.deps.save(chat);
 
-      if (streamed.finish === "tool_calls" && streamed.calls.length && useTools) {
+      // Basalt sometimes reports finish_reason "stop" while the delta still carried tool calls:
+      // execute them anyway, otherwise a long run stops dead and needs a manual "continue".
+      if (streamed.calls.length && allowTools) {
         const assistantMessage = chat.messages[chat.messages.length - 1];
         const deliverables: Deliverable[] = [];
+        let repeatedDenial: string | null = null;
         for (const call of streamed.calls) {
           if (signal.aborted) return;
+          // Announce the call before running it: a long MCP command must show up as
+          // "running" right away, not only once it has finished.
+          this.deps.emit(chat.id, { kind: "tool_start", call });
+          this.deps.emit(chat.id, { kind: "tool_call", call });
           const result = await this.executeCall(chat, call, signal, deliverables, tracker);
           this.deps.emit(chat.id, { kind: "tool_result", call, result });
           chat.messages.push({
@@ -253,10 +323,25 @@ export class AgentLoop {
             ts: Date.now(),
           });
           this.deps.save(chat);
+          const key = `${call.name}:${typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments)}`;
+          const denied = !result.ok && /denied|not allowed|blocked|refus/i.test(result.content);
+          if (denied && key === lastRefusedKey) repeatedDenial = key;
+          lastRefusedKey = denied ? key : "";
         }
-        if (deliverables.length && assistantMessage.role === "assistant") {
+        if (
+          deliverables.length &&
+          assistantMessage.role === "assistant" &&
+          !(this.deps.config.toolGroupsOff ?? []).includes("present")
+        ) {
           assistantMessage.deliverables = mergeDeliverables(assistantMessage.deliverables, deliverables);
           this.deps.save(chat);
+        }
+        if (repeatedDenial) {
+          // The model is repeating an action the user or the gate refused: stop instead of looping.
+          this.deps.logger.warn(`tool call was refused twice (${repeatedDenial}); ending the turn`);
+          this.sweepDeliverables(chat, tracker);
+          this.deps.emit(chat.id, { kind: "done", finish: "stop", rounds: round });
+          return;
         }
         round++;
         continue;
@@ -273,9 +358,24 @@ export class AgentLoop {
         this.deps.save(chat);
         continue;
       }
+      // Files a script wrote are swept before "done" so the client's refresh sees them.
+      this.sweepDeliverables(chat, tracker);
       this.deps.emit(chat.id, { kind: "done", finish: streamed.finish ?? "stop", rounds: round });
       return;
     }
+  }
+
+  /** Files the tools did not announce (a script wrote them) belong to the turn's last tool message. */
+  private sweepDeliverables(chat: Chat, tracker: WorkspaceTracker): boolean {
+    if ((this.deps.config.toolGroupsOff ?? []).includes("present")) return false;
+    const swept = tracker.sweep();
+    if (!swept.length) return false;
+    const target =
+      [...chat.messages].reverse().find((m) => m.role === "assistant" && m.toolCalls?.length) ?? chat.messages.at(-1);
+    if (!target || target.role !== "assistant") return false;
+    target.deliverables = mergeDeliverables(target.deliverables, swept);
+    this.deps.save(chat);
+    return true;
   }
 
   private async consume(res: Response, chat: Chat, signal: AbortSignal): Promise<Streamed> {
@@ -326,6 +426,11 @@ export class AgentLoop {
       config: this.deps.config,
       logger: this.deps.logger,
       signal,
+      // Stream output so a long command shows life in the chat instead of looking stuck.
+      onOutput: (chunk) => {
+        if (signal.aborted || chunk.length === 0) return;
+        this.deps.emit(chat.id, { kind: "tool_output", call, text: chunk });
+      },
     };
 
     if (call.name === "shell") {
@@ -342,22 +447,27 @@ export class AgentLoop {
       return deniedResult(decision.reason);
     }
     if (decision.action === "ask") {
-      const session = this.deps.sessions.get(chat.id);
-      if (!session.allowAlways.has(call.name)) {
-        const verdict = await this.deps.askApproval(
-          {
-            id: newId("appr"),
-            chatId: chat.id,
-            tool: call.name,
-            callId: call.id,
-            args,
-            reason: decision.reason,
-            readOnly: decision.readOnly,
-          },
-          signal,
-        );
-        if (verdict === "deny") return { ok: false, content: `user denied ${call.name}` };
-        if (verdict === "allow_always") session.allowAlways.add(call.name);
+      // Settings → Tools → Web search: skip the once-per-chat question when the person asked for it.
+      const skipAsk =
+        (call.name === "web_search" || call.name === "fetch_page") && !!this.deps.config.web?.withoutAsking;
+      if (!skipAsk) {
+        const session = this.deps.sessions.get(chat.id);
+        if (!session.allowAlways.has(call.name)) {
+          const verdict = await this.deps.askApproval(
+            {
+              id: newId("appr"),
+              chatId: chat.id,
+              tool: call.name,
+              callId: call.id,
+              args,
+              reason: decision.reason,
+              readOnly: decision.readOnly,
+            },
+            signal,
+          );
+          if (verdict === "deny") return { ok: false, content: `user denied ${call.name}` };
+          if (verdict === "allow_always") session.allowAlways.add(call.name);
+        }
       }
     }
 

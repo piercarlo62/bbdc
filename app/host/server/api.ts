@@ -6,9 +6,16 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { isInside } from "./agent/tools/registry.js";
 import { kindOfFile, mergeDeliverables, WorkspaceTracker } from "./agent/deliverables.js";
+import { parseMetrics, sampleGpuSensors } from "./monitor.js";
+import { addSkillFolder, createSkill, deleteSkill, listSkills, toggleSkill, updateSkill } from "./skills.js";
+import { BASALT_REPO, checkUpdates, ghReleases, updateBasalt } from "./updates.js";
+import { ensureVideoDlls, findBasaltBinary, probeFfmpeg } from "./ffmpeg.js";
 import type { McvConfig } from "./types.js";
 import type { Logger } from "./logger.js";
 import { normalizeConfig, publicConfig } from "./config.js";
+
+/** Tool calls that can leave a new or changed file behind. */
+const WRITING_TOOLS = new Set(["shell", "write_file", "edit_file"]);
 import type { BasaltLifecycle } from "./basalt/lifecycle.js";
 import { createToolRegistry, ToolRegistry } from "./agent/tools/index.js";
 import type { AgentLoop } from "./agent/loop.js";
@@ -18,7 +25,17 @@ import { newId } from "./store.js";
 import type { McpHub } from "./agent/mcp/hub.js";
 import { portPath, ensureDir } from "./paths.js";
 import { availableModels, readCatalog } from "./models/catalog.js";
-import { create as createCheckpoint, initRepo, list as listCheckpoints, restore as restoreCheckpoint, status as checkpointStatus } from "./agent/checkpoints.js";
+import {
+  boundaryForMessages,
+  create as createCheckpoint,
+  ensureRepo,
+  info as checkpointInfo,
+  findForMessages,
+  list as listCheckpoints,
+  remove as removeCheckpoints,
+  restore as restoreCheckpoint,
+  status as checkpointStatus,
+} from "./agent/checkpoints.js";
 import { findHf } from "./models/download.js";
 import type { Downloads } from "./models/downloads.js";
 import type { Attachment, ApprovalDecision, ApprovalRequest, Chat, GateMode, MonitorSnapshot, ThinkingLevel } from "./types.js";
@@ -225,6 +242,9 @@ export class ApiServer {
           send(ws, { type: "config", config: publicConfig(merged) });
           return;
         }
+        case "debug.trace":
+          this.opts.logger.trace(String(msg.label ?? ""), msg.detail ?? "");
+          return;
         case "basalt.status":
           send(ws, { type: "basalt.state", state: this.opts.lifecycle.getState() });
           return;
@@ -247,6 +267,24 @@ export class ApiServer {
         case "models.unload":
           send(ws, { type: "basalt.state", state: await this.control("unload") });
           return;
+        case "ffmpeg.probe":
+        case "ffmpeg.status":
+          send(ws, { type: "ffmpeg.status", status: probeFfmpeg(this.basaltBinDir()) });
+          return;
+        case "ffmpeg.install": {
+          this.broadcast({ type: "ffmpeg.progress", phase: "download", loaded: 0, total: null });
+          const result = await ensureVideoDlls(this.basaltBinDir(), this.opts.logger, (progress) => {
+            this.broadcast({ type: "ffmpeg.progress", ...progress });
+          });
+          // Broadcast the outcome: the socket that started the install may have gone away.
+          this.broadcast({ type: "ffmpeg.result", result, status: probeFfmpeg(this.basaltBinDir()) });
+          send(ws, {
+            type: "ffmpeg.result",
+            result,
+            status: probeFfmpeg(this.basaltBinDir()),
+          });
+          return;
+        }
         case "models.sleep":
           send(ws, { type: "basalt.state", state: await this.control("sleep") });
           return;
@@ -266,14 +304,26 @@ export class ApiServer {
           }
           return;
         }
-        case "models.available":
+        case "models.available": {
+          // A pack that is still being fetched (or was interrupted) is not downloaded.
+          // Completeness comes from the file on disk, so a half-written pack never reads as ready.
+          const inFlight = new Set(
+            this.opts.downloads
+              .list()
+              .filter((entry) => entry.state !== "done")
+              .map((entry) => entry.id),
+          );
           send(ws, {
             type: "models.available",
-            available: availableModels(this.opts.config),
+            available: availableModels(this.opts.config).map((entry) => ({
+              ...entry,
+              downloaded: entry.downloaded && !inFlight.has(entry.id),
+            })),
             catalogKnown: readCatalog(this.opts.config.basaltRoot).length > 0,
             hfFound: findHf() !== null,
           });
           return;
+        }
         case "downloads.status":
           send(ws, { type: "downloads.status", downloads: this.opts.downloads.list() });
           return;
@@ -298,6 +348,48 @@ export class ApiServer {
           const result = await this.opts.downloads.resume(id);
           send(ws, { type: "downloads.status", downloads: this.opts.downloads.list() });
           if (!result.ok) send(ws, { type: "error", message: result.error });
+          return;
+        }
+        case "basalt.update":
+        case "basalt.install": {
+          const version = msg.type === "basalt.install" && msg.version ? String(msg.version) : undefined;
+          const started = Date.now();
+          const result = await updateBasalt(this.opts.config.basaltRoot, version, (received, total) => {
+            const elapsed = Math.max(0.5, (Date.now() - started) / 1000);
+            const rate = received / elapsed;
+            const etaSeconds = total > 0 ? Math.max(0, Math.round((total - received) / Math.max(1, rate))) : null;
+            this.broadcast({ type: "basalt.progress", received, total, etaSeconds });
+          });
+          if (result.ok && result.path) {
+            this.opts.reloadConfig({ ...this.opts.config, basaltRoot: result.path });
+            this.opts.logger.info(`basalt ${result.version} installed at ${result.path}`);
+            send(ws, { type: "config.get", config: publicConfig(this.opts.config) });
+          }
+          send(ws, { type: "basalt.updated", ...result });
+          return;
+        }
+        case "updates.versions": {
+          const repo = this.opts.config.update?.repo?.trim() ?? "";
+          const [mcv, basalt] = await Promise.all([
+            repo ? ghReleases(repo) : Promise.resolve([]),
+            ghReleases(BASALT_REPO),
+          ]);
+          send(ws, { type: "updates.versions", mcv, basalt });
+          return;
+        }
+        case "updates.check":
+          send(ws, {
+            type: "updates.checked",
+            check: await checkUpdates(this.opts.config.update?.repo ?? "", this.opts.config.basaltRoot),
+          });
+          return;
+        case "storage.info":
+          send(ws, { type: "storage.info", ...(await this.storageInfo()) });
+          return;
+        case "storage.delete": {
+          const result = this.deleteModel(String(msg.name ?? ""));
+          send(ws, { type: "storage.deleted", ...result });
+          send(ws, { type: "storage.info", ...(await this.storageInfo()) });
           return;
         }
         case "monitor.tick": {
@@ -340,13 +432,13 @@ export class ApiServer {
             type: "checkpoints.status",
             chatId: String(msg.chatId),
             workspace: chat?.workspace ?? "",
-            ...(chat ? await checkpointStatus(chat.workspace) : { repo: false, tracked: 0, modified: 0, untracked: 0 }),
+            ...(chat ? await checkpointStatus(chat.id) : { repo: false, tracked: 0, modified: 0, untracked: 0 }),
           });
           return;
         }
         case "checkpoints.list": {
           const chat = this.opts.store.get(String(msg.chatId));
-          send(ws, { type: "checkpoints.list", chatId: String(msg.chatId), checkpoints: chat ? await listCheckpoints(chat.workspace) : [] });
+          send(ws, { type: "checkpoints.list", chatId: String(msg.chatId), checkpoints: chat ? await listCheckpoints(chat.id) : [] });
           return;
         }
         case "checkpoints.create": {
@@ -355,9 +447,9 @@ export class ApiServer {
             send(ws, { type: "error", message: "no such chat" });
             return;
           }
-          const result = await createCheckpoint(chat.workspace, String(msg.label ?? ""));
+          const result = await createCheckpoint(chat.id, chat.workspace, String(msg.label ?? ""), chat.messages.length);
           send(ws, { type: "checkpoints.created", chatId: chat.id, ...result });
-          send(ws, { type: "checkpoints.list", chatId: chat.id, checkpoints: await listCheckpoints(chat.workspace) });
+          send(ws, { type: "checkpoints.list", chatId: chat.id, checkpoints: await listCheckpoints(chat.id) });
           return;
         }
         case "checkpoints.restore": {
@@ -366,8 +458,18 @@ export class ApiServer {
             send(ws, { type: "error", message: "no such chat" });
             return;
           }
-          const result = await restoreCheckpoint(chat.workspace, String(msg.hash ?? ""));
-          send(ws, { type: "checkpoints.restored", chatId: chat.id, ...result});
+          const hash = String(msg.hash ?? "");
+          const result = await restoreCheckpoint(chat.id, hash);
+          const checkpoint = result.ok ? await checkpointInfo(chat.id, hash) : null;
+          const msgs = checkpoint ? boundaryForMessages(checkpoint, chat.messages) : null;
+          if (result.ok && msgs !== null && msgs <= chat.messages.length) {
+            chat.messages = chat.messages.slice(0, msgs);
+            chat.updatedAt = Date.now();
+            this.opts.store.save(chat);
+            send(ws, { type: "chat.get", chat });
+            send(ws, { type: "chat.list", chats: this.opts.store.list() });
+          }
+          send(ws, { type: "checkpoints.restored", chatId: chat.id, ...result });
           return;
         }
         case "checkpoints.init": {
@@ -376,7 +478,7 @@ export class ApiServer {
             send(ws, { type: "error", message: "no such chat" });
             return;
           }
-          const result = await initRepo(chat.workspace);
+          const result = await ensureRepo(chat.id, chat.workspace);
           send(ws, { type: "checkpoints.initialized", chatId: chat.id, ...result });
           return;
         }
@@ -388,6 +490,31 @@ export class ApiServer {
           if (name) await this.opts.hub.drop(name);
           await this.opts.hub.startAll();
           send(ws, { type: "mcp.status", servers: this.opts.hub.status() });
+          return;
+        }
+        case "skills.list":
+          send(ws, { type: "skills.list", skills: listSkills() });
+          return;
+        case "skills.save": {
+          const saved = msg.id ? updateSkill(String(msg.id), msg.patch ?? {}) : createSkill(msg.patch ?? {});
+          send(ws, { type: "skills.list", skills: listSkills() });
+          send(ws, { type: "skills.saved", skill: saved });
+          return;
+        }
+        case "skills.toggle": {
+          const skill = toggleSkill(String(msg.id), msg.enabled !== false);
+          send(ws, { type: "skills.list", skills: listSkills() });
+          send(ws, { type: "skills.saved", skill });
+          return;
+        }
+        case "skills.delete":
+          deleteSkill(String(msg.id));
+          send(ws, { type: "skills.list", skills: listSkills() });
+          return;
+        case "skills.add": {
+          const result = addSkillFolder(String(msg.dir ?? ""));
+          send(ws, { type: "skills.list", skills: listSkills() });
+          send(ws, { type: "skills.added", ...result });
           return;
         }
         case "logs.tail":
@@ -456,7 +583,38 @@ export class ApiServer {
             return;
           }
           const rewind = msg.rewind === true;
-          const upto = rewind ? index : index + 1;
+          if (rewind) {
+            if (this.opts.sessions.get(source.id).busy) {
+              send(ws, { type: "error", message: "wait for the answer to stop before rewinding" });
+              return;
+            }
+            // Rewind stays in this chat: drop everything from that message on and put
+            // the workspace back to how it was just before it.
+            const rewound = source.messages[index];
+            const prompt =
+              rewound?.role === "user" && typeof rewound.content === "string" ? rewound.content : "";
+            const target = await findForMessages(source.id, index, source.messages);
+            let restored = false;
+            if (target) restored = (await restoreCheckpoint(source.id, target.hash)).ok;
+            source.messages = source.messages.slice(0, index);
+            source.updatedAt = Date.now();
+            this.opts.store.save(source);
+            try {
+              await createCheckpoint(source.id, source.workspace, `rewind to message ${index + 1}`, source.messages.length);
+            } catch (e) {
+              this.opts.logger.warn(`checkpoint after rewind failed: ${e instanceof Error ? e.message : String(e)}`);
+            }
+            send(ws, {
+              type: "chat.rewound",
+              chat: source,
+              chats: this.opts.store.list(),
+              restored,
+              // Put the rewound question back in the composer so it can be re-sent or edited.
+              prompt,
+            });
+            return;
+          }
+          const upto = index + 1;
           const now = Date.now();
           const branch: Chat = {
             ...source,
@@ -479,6 +637,7 @@ export class ApiServer {
         case "chat.delete":
           this.opts.sessions.remove(String(msg.chatId));
           this.opts.store.delete(String(msg.chatId));
+          await removeCheckpoints(String(msg.chatId));
           send(ws, { type: "chat.list", chats: this.opts.store.list() });
           return;
         case "chat.send":
@@ -496,6 +655,8 @@ export class ApiServer {
           if (typeof msg.mode === "string") chat.mode = msg.mode as GateMode;
           if (typeof msg.useTools === "boolean") chat.useTools = msg.useTools;
           if (typeof msg.thinking === "string") chat.thinking = msg.thinking as ThinkingLevel;
+          if (typeof msg.thinkingBudget === "number" && msg.thinkingBudget >= 0) chat.thinkingBudget = Math.round(msg.thinkingBudget);
+          if (msg.response && typeof msg.response === "object") chat.response = { ...chat.response, ...(msg.response as Record<string, unknown>) };
           if (typeof msg.workspace === "string" && msg.workspace.trim()) chat.workspace = msg.workspace;
           this.opts.store.save(chat);
           send(ws, { type: "chat.get", chat });
@@ -509,10 +670,65 @@ export class ApiServer {
           void this.shutdown();
           return;
         default:
-          send(ws, { type: "error", message: `unknown message: ${type}` });
+          // Unknown requests are ignored (an older client can send types this host
+          // does not know); replying would only toast "unknown message: …".
+          this.opts.logger.warn(`ignored unknown ws message: ${type}`);
+          return;
       }
     } catch (e) {
       send(ws, { type: "error", message: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /** How much of the models folder's drive is free, and the .basalt files in it. */
+  private async storageInfo(): Promise<{
+    freeBytes: number;
+    totalBytes: number;
+    usedBytes: number;
+    models: Array<{ name: string; sizeBytes: number }>;
+  }> {
+    const target = path.resolve(this.opts.config.modelsFolder);
+    let freeBytes = 0;
+    let totalBytes = 0;
+    try {
+      const stat = (fs as typeof fs & { statfsSync?: (p: string) => { bavail: number; blocks: number; bsize: number } }).statfsSync?.(target);
+      if (stat) {
+        freeBytes = stat.bavail * stat.bsize;
+        totalBytes = stat.blocks * stat.bsize;
+      }
+    } catch {
+      /* the drive may not be reachable */
+    }
+    const models: Array<{ name: string; sizeBytes: number }> = [];
+    let usedBytes = 0;
+    try {
+      for (const entry of fs.readdirSync(target)) {
+        if (!entry.toLowerCase().endsWith(".basalt")) continue;
+        try {
+          const stat = fs.statSync(path.join(target, entry));
+          models.push({ name: entry.replace(/\.basalt$/i, ""), sizeBytes: stat.size });
+          usedBytes += stat.size;
+        } catch {
+          /* a file that vanished */
+        }
+      }
+    } catch {
+      /* the folder may not exist */
+    }
+    models.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    return { freeBytes, totalBytes, usedBytes, models };
+  }
+
+  private deleteModel(name: string): { ok: boolean; error?: string } {
+    const target = path.resolve(this.opts.config.modelsFolder);
+    try {
+      const matches = fs.readdirSync(target).filter(
+        (entry) => entry.toLowerCase().endsWith(".basalt") && entry.replace(/\.basalt$/i, "") === name,
+      );
+      for (const entry of matches) fs.rmSync(path.join(target, entry), { force: true });
+      return { ok: matches.length > 0 };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   }
 
@@ -521,14 +737,38 @@ export class ApiServer {
     const health = (await client?.health().catch(() => null)) ?? null;
     const status = client ? ((await client.status().catch(() => null)) as Record<string, unknown> | null) : null;
     const metricsRaw = await client?.metrics().catch(() => null);
-    const metrics =
-      metricsRaw == null
-        ? null
-        : typeof metricsRaw === "string"
-          ? metricsRaw
-          : JSON.stringify(metricsRaw, null, 2);
+    let metricsJson: unknown = null;
+    if (typeof metricsRaw === "string") {
+      try {
+        metricsJson = JSON.parse(metricsRaw);
+      } catch {
+        metricsJson = null;
+      }
+    } else if (metricsRaw != null) {
+      metricsJson = metricsRaw;
+    }
+    const sensors = await sampleGpuSensors();
+    const prometheus = parseMetrics(metricsJson);
+    // Prefer the engine's own numbers, fall back to nvidia-smi for clock/power.
+    prometheus.gpuClock = prometheus.gpuClock ?? sensors.gpuClock;
+    prometheus.energyWh = sensors.energyWh;
+    prometheus.gpuPower = prometheus.gpuPower ?? sensors.power;
+    const metrics = metricsJson == null ? null : JSON.stringify(metricsJson);
     const models = client ? ((await client.models().catch(() => null)) as { data?: unknown[] } | null)?.data ?? [] : [];
-    return { health, status, metrics, models, logs: this.opts.logger.tail(200) };
+    return {
+      health,
+      status,
+      metrics,
+      prometheus,
+      models,
+      logs: this.opts.logger.tail(200),
+    };
+  }
+
+  /** Folder that holds basalt.exe: where Basalt looks for the FFmpeg DLLs. */
+  private basaltBinDir(): string {
+    const binary = findBasaltBinary(this.opts.config.basaltRoot);
+    return binary ? path.dirname(binary) : path.join(this.opts.config.basaltRoot, "bin");
   }
 
   private async control(kind: "load" | "unload" | "sleep" | "wake", model = ""): Promise<ReturnType<BasaltLifecycle["getState"]>> {
@@ -547,14 +787,13 @@ export class ApiServer {
     if (this.backfilled.has(chat.id)) return false;
     this.backfilled.add(chat.id);
     const known = new Set(chat.messages.flatMap((m) => (m.deliverables ?? []).map((d) => d.abs)));
-    const attachmentsDir = this.opts.config.chat.attachmentsDir.trim() || path.join(chat.workspace, "attachments");
     let changed = false;
     for (const message of chat.messages) {
       if (message.role !== "assistant" || !message.toolCalls?.length || message.deliverables?.length) continue;
-      if (!message.toolCalls.some((call) => call.name === "shell")) continue;
+      if (!message.toolCalls.some((call) => WRITING_TOOLS.has(call.name))) continue;
       const ts = message.ts ?? chat.createdAt;
       if (Date.now() - ts > 2 * 3600_000) continue;
-      const tracker = new WorkspaceTracker(chat.workspace, [attachmentsDir]);
+      const tracker = new WorkspaceTracker(chat.workspace);
       const found = tracker.sweepSince(ts).filter((d) => !known.has(d.abs));
       if (!found.length) continue;
       message.deliverables = mergeDeliverables(message.deliverables, found);
@@ -730,43 +969,56 @@ export class ApiServer {
       const target = path.resolve(url.searchParams.get("path") || "");
       const root = path.resolve(url.searchParams.get("root") || this.opts.config.workspaceRoot);
       if (!target || !isInside(root, target)) {
-        res.writeHead(403);
-        res.end();
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "outside-root" }));
         return;
       }
+      let stat: fs.Stats;
       try {
-        const stat = fs.statSync(target);
-        if (!stat.isFile()) {
-          res.writeHead(404);
-          res.end();
+        stat = fs.statSync(target);
+      } catch {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not-found" }));
+        return;
+      }
+      if (!stat.isFile()) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not-found" }));
+        return;
+      }
+      const kind = kindOfFile(target);
+      const payload: Record<string, unknown> = {
+        kind,
+        name: path.basename(target),
+        path: target,
+        size: stat.size,
+        mtime: stat.mtimeMs,
+      };
+      if (kind === "image" || kind === "pdf") {
+        payload.rawUrl = `/api/file?path=${encodeURIComponent(target)}&root=${encodeURIComponent(root)}`;
+      } else if (kind === "html" || kind === "markdown" || kind === "code" || kind === "text" || kind === "csv") {
+        try {
+          payload.text = fs.readFileSync(target, "utf8").slice(0, 500_000);
+        } catch {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "unreadable" }));
           return;
         }
-        const kind = kindOfFile(target);
-        const payload: Record<string, unknown> = {
-          kind,
-          name: path.basename(target),
-          path: target,
-          size: stat.size,
-          mtime: stat.mtimeMs,
-        };
-        if (kind === "image" || kind === "pdf") {
-          payload.rawUrl = `/api/file?path=${encodeURIComponent(target)}&root=${encodeURIComponent(root)}`;
-        } else if (kind === "html" || kind === "markdown" || kind === "code" || kind === "text" || kind === "csv") {
-          payload.text = fs.readFileSync(target, "utf8").slice(0, 500_000);
-        }
+      } else {
+        // A binary file: say so instead of answering as if it had no preview at all.
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(payload));
-      } catch {
-        res.writeHead(404);
-        res.end();
+        res.end(JSON.stringify({ ...payload, error: "binary" }));
+        return;
       }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(payload));
       return;
     }
 
     if (pathname === "/api/files/open" && req.method === "GET") {
       const target = path.resolve(url.searchParams.get("path") || "");
       const root = path.resolve(url.searchParams.get("root") || this.opts.config.workspaceRoot);
-      const how = url.searchParams.get("how") === "folder" ? "folder" : "app";
+      const how = url.searchParams.get("how") === "folder" ? "folder" : url.searchParams.get("how") === "directory" ? "directory" : "app";
       if (!target || !isInside(root, target)) {
         res.writeHead(403);
         res.end();
@@ -774,8 +1026,8 @@ export class ApiServer {
       }
       try {
         const stat = fs.statSync(target);
-        const toOpen = how === "folder" ? path.dirname(target) : target;
-        if (stat.isFile() || how === "folder") {
+        const toOpen = how === "directory" ? target : how === "folder" ? path.dirname(target) : target;
+        if (stat.isFile() || how !== "app") {
           spawn("cmd", ["/c", "start", "", toOpen], { detached: true, stdio: "ignore" }).unref();
         }
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -784,6 +1036,43 @@ export class ApiServer {
         res.writeHead(404);
         res.end();
       }
+      return;
+    }
+
+    if (pathname.startsWith("/api/chats/") && pathname.endsWith("/export") && req.method === "GET") {
+      const id = pathname.slice("/api/chats/".length, -"/export".length);
+      const chat = this.opts.store.get(id);
+      if (!chat) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const payload = JSON.stringify(
+        { schema: "mcv.session-log/1", exportedAt: new Date().toISOString(), session: chat },
+        null,
+        2,
+      );
+      const name = (chat.title || "chat").replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 80) || "chat";
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${name}-session-log.json"`,
+        "Content-Length": Buffer.byteLength(payload),
+        "Cache-Control": "no-store",
+      });
+      res.end(payload);
+      return;
+    }
+
+    if (pathname === "/api/monitor/export" && req.method === "GET") {
+      const snapshot = await this.monitorSnapshot();
+      const payload = JSON.stringify({ schema: "mcv.monitor-snapshot/1", exportedAt: new Date().toISOString(), snapshot }, null, 2);
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="monitor-snapshot.json"',
+        "Content-Length": Buffer.byteLength(payload),
+        "Cache-Control": "no-store",
+      });
+      res.end(payload);
       return;
     }
 
@@ -855,7 +1144,7 @@ export class ApiServer {
 
   /** The registry is rebuilt when config changes (custom tools / groups). */
   rebuildRegistry(): ToolRegistry {
-    return createToolRegistry(this.opts.config, this.opts.logger);
+    return createToolRegistry(this.opts.config, this.opts.logger, this.opts.hub);
   }
 }
 

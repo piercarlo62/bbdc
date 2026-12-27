@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { dataDir, ensureDir } from "../paths.js";
 import type { Logger } from "../logger.js";
-import { findHf } from "./download.js";
+import { repoIdFromPack } from "./download.js";
+import { fetchPack, packBytesOnDisk } from "./fetch.js";
 
 export type DownloadState = "running" | "interrupted" | "done";
 
@@ -17,7 +17,23 @@ export interface DownloadEntry {
   logTail: string;
   error: string | null;
   updated: number;
+  /** Bytes written so far (including partial files), measured above the folder's baseline. */
+  bytes: number;
+  /** Size the pack advertises, when known — used for percent and ETA. */
+  totalBytes?: number | null;
+  /** Size of the models folder before this download, so other models are not counted. */
+  baselineBytes?: number;
+  rateBytesPerSec: number | null;
+  /** How many times this download was started; retries stop at MAX_ATTEMPTS. */
+  attempts: number;
+  /** True while the in-process fetch task holds this entry. */
+  taskRunning?: boolean;
+  /** Increments on every start; a stale run may not finish the entry. */
+  runToken?: number;
 }
+
+/** A flaky connection is retried a few times before the row asks for a manual resume. */
+const MAX_ATTEMPTS = 3;
 
 interface StoredEntry {
   id: string;
@@ -28,6 +44,11 @@ interface StoredEntry {
   log: string;
   error: string | null;
   updated: number;
+  bytes?: number;
+  baselineBytes?: number;
+  rateBytesPerSec?: number | null;
+  attempts?: number;
+  runToken?: number;
 }
 
 function pidAlive(pid: number | null): boolean {
@@ -48,6 +69,33 @@ function hasPartial(dir: string): boolean {
   }
 }
 
+/** Everything the download has written so far, including `.incomplete` partials. */
+export function dirBytes(dir: string): number {
+  let total = 0;
+  const walk = (folder: string, depth: number): void => {
+    if (depth < 0) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(full, depth - 1);
+      else if (entry.isFile()) {
+        try {
+          total += fs.statSync(full).size;
+        } catch {
+          /* gone */
+        }
+      }
+    }
+  };
+  walk(dir, 4);
+  return total;
+}
+
 function readLogTail(file: string, lines = 40): string {
   try {
     const text = fs.readFileSync(file, "utf8");
@@ -63,7 +111,7 @@ function readLogTail(file: string, lines = 40): string {
  */
 export class Downloads {
   private file: string;
-  private entries = new Map<string, StoredEntry>();
+  private entries = new Map<string, Omit<DownloadEntry, "logTail">>();
   private timer: NodeJS.Timeout | null = null;
   /** Notified whenever the persisted list changes, so the UI can refresh. */
   onChange: (() => void) | null = null;
@@ -89,44 +137,107 @@ export class Downloads {
   }
 
   async start(id: string, pack: string, dir: string): Promise<{ ok: boolean; error?: string }> {
-    const hf = findHf();
-    if (!hf) return { ok: false, error: "hf (Hugging Face CLI) was not found on PATH" };
     const existing = this.entries.get(id);
-    if (existing?.state === "running" && pidAlive(existing.pid)) {
-      return { ok: false, error: "already running" };
-    }
+    if (existing?.taskRunning) return { ok: false, error: "already running" };
+    // Catalog entries may hold a page URL; the fetcher wants `namespace/repo`.
+    const repoId = repoIdFromPack(pack);
     ensureDir(dir);
     const logDir = ensureDir(path.join(path.dirname(this.file), "downloads"));
     const log = path.join(logDir, `${id.replace(/[^A-Za-z0-9_-]/g, "_")}.log`);
-    fs.appendFileSync(log, `\n=== ${new Date().toISOString()} resume ${pack} ===\n`);
-
-    const out = fs.openSync(log, "a");
-    const child = spawn(hf, ["download", pack, "--include", "*.basalt", "--local-dir", dir], {
-      cwd: dir,
-      detached: true,
-      windowsHide: true,
-      stdio: ["ignore", out, out],
-    });
-    fs.closeSync(out);
-    child.unref();
+    fs.appendFileSync(log, `\n=== ${new Date().toISOString()} resume ${repoId} ===\n`);
+    const attempts = Math.min((existing?.attempts ?? 0) + 1, MAX_ATTEMPTS);
     this.entries.set(id, {
       id,
-      pack,
+      pack: repoId,
       dir,
-      pid: child.pid ?? null,
+      pid: null,
       state: "running",
       log,
+      bytes: 0,
+      rateBytesPerSec: null,
+      attempts,
+      taskRunning: true,
       error: null,
       updated: Date.now(),
     });
     this.save();
-    this.logger.info(`download ${id} started (pid ${child.pid ?? "?"})`);
+    this.logger.info(`download ${id} started (${repoId}, attempt ${attempts}/${MAX_ATTEMPTS})`);
+    const token = (existing?.runToken ?? 0) + 1;
+    this.entries.get(id)!.runToken = token;
+    void this.run(id, repoId, dir, token).catch((e) =>
+      this.finish(id, false, e instanceof Error ? e.message : String(e), token),
+    );
     return { ok: true };
+  }
+
+  /** Downloads with HTTP Range resumes; retries the whole pack a few times before giving up. */
+  private async run(id: string, repoId: string, dir: string, token: number): Promise<void> {
+    let lastError = "";
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      const entry = this.entries.get(id);
+      if (!entry || entry.state !== "running" || entry.runToken !== token) return;
+      const result = await fetchPack({
+        repoId,
+        destDir: dir,
+        onBytes: (written) => {
+          const current = this.entries.get(id);
+          if (!current || current.state !== "running" || current.runToken !== token) return;
+          const previous = current.bytes;
+          current.bytes = written;
+          const seconds = Math.max(0.5, (Date.now() - current.updated) / 1000);
+          current.rateBytesPerSec = written > previous ? Math.round((written - previous) / seconds) : null;
+          current.updated = Date.now();
+          this.save();
+        },
+      });
+      if (result.ok) {
+        const currentBefore = this.entries.get(id);
+        if (currentBefore) currentBefore.totalBytes = result.totalBytes ?? currentBefore.totalBytes ?? null;
+        // Verify against the advertised size before calling it finished: a closed
+        // stream must not leave a short file reported as complete.
+        const expected = currentBefore?.totalBytes ?? null;
+        const onDisk = await packBytesOnDisk(dir, repoId).catch(() => 0);
+        const currentEntry = this.entries.get(id);
+        if (currentEntry) currentEntry.bytes = Math.max(currentEntry.bytes, onDisk);
+        if (expected && onDisk < expected * 0.999) {
+          lastError = `incomplete: ${Math.round(onDisk / 1_048_576)} MB of ${Math.round(expected / 1_048_576)} MB`;
+          this.logger.warn(`download ${id}: ${lastError} (attempt ${attempt}/${MAX_ATTEMPTS})`);
+          continue;
+        }
+        this.finish(id, true, null, token);
+        return;
+      }
+      lastError = result.error ?? "transfer failed";
+      const entryNow = this.entries.get(id);
+      if (entryNow) entryNow.totalBytes = result.totalBytes ?? entryNow.totalBytes ?? null;
+      // Keep the progress honest even when the transfer stopped mid-file.
+      const onDisk = await packBytesOnDisk(dir, repoId).catch(() => 0);
+      const current = this.entries.get(id);
+      if (current && current.state === "running") current.bytes = Math.max(current.bytes, onDisk);
+      this.logger.warn(`download ${id}: ${lastError} (attempt ${attempt}/${MAX_ATTEMPTS})`);
+      if (attempt < MAX_ATTEMPTS && this.entries.get(id)?.state === "running") {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    }
+    this.finish(id, false, lastError, token);
+  }
+
+  private finish(id: string, ok: boolean, error: string | null, token?: number): void {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    if (token !== undefined && entry.runToken !== token) return; // a newer run owns the entry
+    entry.taskRunning = false;
+    entry.state = ok ? "done" : "interrupted";
+    entry.error = ok ? null : (error ?? "download interrupted — resume to continue");
+    entry.updated = Date.now();
+    this.save();
+    this.logger.info(`download ${id}: ${entry.state}`);
   }
 
   async resume(id: string): Promise<{ ok: boolean; error?: string }> {
     const entry = this.entries.get(id);
     if (!entry) return { ok: false, error: "no such download" };
+    entry.attempts = 0; // a manual resume starts the retry budget again
     return this.start(id, entry.pack, entry.dir);
   }
 
@@ -144,11 +255,15 @@ export class Downloads {
 
   private check(): void {
     let changed = false;
+    const now = Date.now();
     for (const entry of this.entries.values()) {
+      // In-process downloads report their own state; only legacy detached runs are polled.
+      if (entry.pid === null) continue;
       if (entry.state !== "running") continue;
       if (pidAlive(entry.pid)) continue;
-      entry.state = hasPartial(entry.dir) ? "interrupted" : "done";
-      entry.updated = Date.now();
+      const partial = hasPartial(entry.dir);
+      entry.state = partial || entry.bytes > 0 ? "interrupted" : "done";
+      entry.updated = now;
       entry.error = entry.state === "done" ? null : "download interrupted — resume to continue";
       changed = true;
       this.logger.info(`download ${entry.id}: ${entry.state}`);
@@ -169,7 +284,18 @@ export class Downloads {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as StoredEntry[];
       for (const entry of raw) {
-        if (entry && typeof entry.id === "string") this.entries.set(entry.id, { ...entry, state: entry.state ?? "interrupted" });
+        if (entry && typeof entry.id === "string") {
+          this.entries.set(entry.id, {
+            ...entry,
+            state: entry.state ?? "interrupted",
+            // A fresh host owns no download tasks.
+            taskRunning: false,
+            bytes: Number.isFinite(entry.bytes) ? (entry.bytes as number) : dirBytes(entry.dir),
+            baselineBytes: entry.baselineBytes ?? dirBytes(entry.dir),
+            attempts: entry.attempts ?? 1,
+            rateBytesPerSec: null,
+          });
+        }
       }
     } catch {
       /* no downloads yet */

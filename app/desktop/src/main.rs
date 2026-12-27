@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// Windows: start the host without a console window.
+#[cfg(windows)]
+const CREATENoWindow: u32 = 0x0800_0000; // CREATE_NO_WINDOW
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -7,6 +11,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
@@ -111,6 +117,8 @@ fn spawn(program: &str, args: &[String], cwd: &Path, data_dir: &Path) -> Option<
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATENoWindow);
     #[cfg(unix)]
     cmd.process_group(0);
     cmd.spawn().ok()
@@ -193,6 +201,32 @@ async fn pick_folder(app: tauri::AppHandle, default_path: Option<String>) -> Res
     Ok(rx.recv().ok().flatten())
 }
 
+#[tauri::command]
+async fn export_file(name: String, contents: String) -> Result<String, String> {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map_err(|_| "cannot find the user folder".to_string())?;
+    let dir = std::path::Path::new(&home).join("Downloads");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(name);
+    std::fs::write(&path, contents).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn save_file(app: tauri::AppHandle, default_path: Option<String>, contents: String) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    let mut builder = app.dialog().file();
+    if let Some(name) = default_path.filter(|value| !value.is_empty()) {
+        builder = builder.set_file_name(name);
+    }
+    builder.save_file(move |path| {
+        let _ = tx.send(path.and_then(|value| value.as_path().map(|p| p.to_string_lossy().to_string())));
+    });
+    let path = rx.recv().ok().flatten().ok_or_else(|| "cancelled".to_string())?;
+    std::fs::write(&path, contents).map_err(|e| e.to_string())
+}
+
 fn main() {
     let data_dir = data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
@@ -217,23 +251,26 @@ fn main() {
                         "main",
                         WebviewUrl::External(url.parse().expect("a valid http url")),
                     )
-                    .title("MCV")
+                    .title("BBDC")
                     .inner_size(1200.0, 800.0)
                     .min_inner_size(900.0, 600.0)
+                    // Hand file drops to the page so the chat can attach them (HTML5 drag events).
+                    .disable_drag_drop_handler()
                     .build()?;
                 }
                 None => {
                     eprintln!("MCV: the host did not report a port; is node installed?");
                     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                        .title("MCV")
+                        .title("BBDC")
                         .inner_size(1200.0, 800.0)
+                        .disable_drag_drop_handler()
                         .build()?;
                 }
             }
             app.manage(Arc::new(Mutex::new(HostChild(child))));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![pick_files, pick_folder])
+        .invoke_handler(tauri::generate_handler![pick_files, pick_folder, save_file, export_file])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(move |app_handle, event| {

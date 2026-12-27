@@ -11,6 +11,7 @@ import type {
   McpServerConfig,
   CustomToolConfig,
   ThinkingLevel,
+  UpdateCheck,
 } from "./types.js";
 
 export const CONFIG_VERSION = 1;
@@ -39,8 +40,12 @@ export function defaultConfig(): McvConfig {
     toolGroupsOff: [],
     blockedFolders: [path.join(os.homedir(), ".ssh"), path.join(os.homedir(), ".aws"), path.join(os.homedir(), ".config")],
     workspaceRoot: home,
-    web: { provider: "duckduckgo", key: "" },
+    web: { provider: "duckduckgo", key: "", withoutAsking: false },
+    browser: { enabled: true },
     checkpoints: { enabled: false },
+    appearance: { theme: "dark", font: "Segoe UI", readingSize: 14, uiScale: 1, replyWidth: "comfortable", density: "comfortable", motion: "full", transparency: "opaque", focusReading: false, whileBusy: "wait" },
+    update: { autoCheck: false, repo: "", lastCheck: null },
+    debugTrace: { enabled: false, dir: "" },
     chat: {
       mode: "manual",
       useTools: true,
@@ -105,6 +110,7 @@ function normalizeMcp(raw: unknown): McpServerConfig | null {
     return {
       url: m.url.trim(),
       headers: m.headers && typeof m.headers === "object" ? (m.headers as Record<string, string>) : undefined,
+      description: asString(m.description).trim() || undefined,
       disabled: asBool(m.disabled, false),
     };
   }
@@ -114,6 +120,7 @@ function normalizeMcp(raw: unknown): McpServerConfig | null {
       args: Array.isArray(m.args) ? m.args.map((a) => String(a)) : [],
       env: m.env && typeof m.env === "object" ? (m.env as Record<string, string>) : undefined,
       cwd: typeof m.cwd === "string" ? m.cwd : undefined,
+      description: asString(m.description).trim() || undefined,
       disabled: asBool(m.disabled, false),
     };
   }
@@ -147,12 +154,14 @@ export function normalizeConfig(raw: unknown): McvConfig {
   const thinking = asString(chat.thinking, d.chat.thinking) as ThinkingLevel;
   const compactionRaw = (chat.compaction && typeof chat.compaction === "object" ? chat.compaction : {}) as Record<string, unknown>;
   const checkpoints = (r.checkpoints && typeof r.checkpoints === "object" ? r.checkpoints : {}) as Record<string, unknown>;
+  const browser = (r.browser && typeof r.browser === "object" ? r.browser : {}) as Record<string, unknown>;
   const models = Array.isArray(r.models)
     ? r.models.map(normalizeModel).filter((m): m is BasaltModelConfig => m !== null)
     : [];
   const cfg: McvConfig = {
     version: CONFIG_VERSION,
-    basaltRoot: asString(r.basaltRoot, d.basaltRoot),
+    // A fresh install has no root yet: look where the installer puts Basalt.
+    basaltRoot: asString(r.basaltRoot, d.basaltRoot) || detectBasaltRoot(),
     modelsFolder:
       asString(r.modelsFolder, "") ||
       (models[0] ? path.dirname(models[0].model) : path.join(workspaceDefault(), "BasaltModels")),
@@ -170,8 +179,36 @@ export function normalizeConfig(raw: unknown): McvConfig {
       ? r.blockedFolders.map((f) => path.resolve(String(f)))
       : d.blockedFolders,
     workspaceRoot: asString(r.workspaceRoot, d.workspaceRoot),
-    web: { provider: asString(web.provider, d.web.provider), key: asString(web.key, "") },
+    web: {
+      provider: asString(web.provider, d.web.provider),
+      key: asString(web.key, ""),
+      withoutAsking: asBool(web.withoutAsking, false),
+    },
+    browser: { enabled: asBool(browser.enabled, true) },
     checkpoints: { enabled: asBool(checkpoints.enabled, false) },
+    appearance: {
+      theme: asString((r.appearance as Record<string, unknown> | undefined)?.theme, "dark") === "light" ? "light" : "dark",
+      font: asString((r.appearance as Record<string, unknown> | undefined)?.font, "Segoe UI"),
+      transparency: asString((r.appearance as Record<string, unknown> | undefined)?.transparency, "opaque") === "translucent" ? "translucent" : "opaque",
+      whileBusy: asString((r.appearance as Record<string, unknown> | undefined)?.whileBusy, "wait") === "queue" ? "queue" : "wait",
+      readingSize: Math.min(22, Math.max(12, asNumber((r.appearance as Record<string, unknown> | undefined)?.readingSize, 14))),
+      uiScale: Math.min(1.5, Math.max(0.85, asNumber((r.appearance as Record<string, unknown> | undefined)?.uiScale, 1))),
+      replyWidth: ["comfortable", "wide", "full"].includes(asString((r.appearance as Record<string, unknown> | undefined)?.replyWidth))
+        ? (asString((r.appearance as Record<string, unknown> | undefined)?.replyWidth) as "comfortable" | "wide" | "full")
+        : "comfortable",
+      density: asString((r.appearance as Record<string, unknown> | undefined)?.density, "comfortable") === "compact" ? "compact" : "comfortable",
+      motion: asString((r.appearance as Record<string, unknown> | undefined)?.motion, "full") === "reduced" ? "reduced" : "full",
+      focusReading: asBool((r.appearance as Record<string, unknown> | undefined)?.focusReading, false),
+    },
+    update: {
+      autoCheck: asBool((r.update as Record<string, unknown> | undefined)?.autoCheck, false),
+      repo: asString((r.update as Record<string, unknown> | undefined)?.repo, "").trim(),
+      lastCheck: ((r.update as Record<string, unknown> | undefined)?.lastCheck as UpdateCheck | undefined) ?? null,
+    },
+    debugTrace: {
+      enabled: asBool((r.debugTrace as Record<string, unknown> | undefined)?.enabled, false),
+      dir: asString((r.debugTrace as Record<string, unknown> | undefined)?.dir, "").trim(),
+    },
     chat: {
       mode: GATE_MODES.includes(mode) ? mode : "manual",
       useTools: asBool(chat.useTools, true),
@@ -241,6 +278,39 @@ export function validateBasaltRoot(root: string): string | null {
   if (!root.trim()) return "Basalt root is empty";
   const exe = basaltBinary(root);
   if (!exe) return `No basalt binary under ${root}/bin`;
+  return null;
+}
+
+/** Where the installer (or the user) put Basalt: %USERPROFILE%\Basalt, or a nested release folder. */
+export function detectBasaltRoot(): string {
+  const candidates = [path.join(os.homedir(), "Basalt"), path.join(process.env.LOCALAPPDATA ?? "", "Basalt")];
+  for (const base of candidates) {
+    if (!base || !fs.existsSync(base)) continue;
+    const direct = basaltBinary(base);
+    if (direct) return base;
+    const found = findBasaltBinary(base, 4);
+    if (found) return path.dirname(path.dirname(found));
+  }
+  return "";
+}
+
+function findBasaltBinary(root: string, depth: number): string | null {
+  if (depth < 0) return null;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    const nested = path.join(root, entry.name);
+    if (entry.isFile() && entry.name.toLowerCase() === "basalt.exe") return nested;
+    if (!entry.isDirectory()) continue;
+    const exe = basaltBinary(nested);
+    if (exe) return exe;
+    const deeper = findBasaltBinary(nested, depth - 1);
+    if (deeper) return deeper;
+  }
   return null;
 }
 

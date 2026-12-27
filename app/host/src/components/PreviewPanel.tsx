@@ -1,5 +1,8 @@
 import { useState } from "react";
 import type { PreviewArtifact } from "../types";
+import { Markdown } from "../lib/markdown";
+import { highlightCode, languageOf } from "../lib/highlight";
+import "highlight.js/styles/github-dark.css";
 
 const BADGE: Record<PreviewArtifact["kind"], string> = {
   website: "HTML",
@@ -73,7 +76,13 @@ export function PreviewPanel({ items, selected, onSelect, onCloseTab }: Props) {
 
   if (!current) return null;
 
-  const canToggle = current.kind === "website" || current.kind === "markdown";
+  const language = current.kind === "code" ? languageOf(current.title) : null;
+  const highlighted =
+    current.kind === "code" && mode === "preview" && current.content !== undefined
+      ? highlightCode(current.content, language)
+      : null;
+  const canToggle =
+    current.kind === "website" || current.kind === "markdown" || (current.kind === "code" && language !== null);
   const copyText =
     current.content !== undefined &&
     current.kind !== "image" &&
@@ -115,7 +124,7 @@ export function PreviewPanel({ items, selected, onSelect, onCloseTab }: Props) {
           {canToggle && (
             <div className="seg">
               <button type="button" className={mode === "preview" ? "active" : ""} onClick={() => setMode("preview")}>
-                {current.kind === "markdown" ? "Read" : "Preview"}
+                {current.kind === "markdown" ? "Read" : current.kind === "code" ? "Formatted" : "Preview"}
               </button>
               <button type="button" className={mode === "source" ? "active" : ""} onClick={() => setMode("source")}>
                 {current.kind === "markdown" ? "Source" : "Code"}
@@ -149,6 +158,14 @@ export function PreviewPanel({ items, selected, onSelect, onCloseTab }: Props) {
               referrerPolicy="no-referrer"
             />
           )
+        ) : current.kind === "markdown" ? (
+          mode === "source" || current.content === undefined ? (
+            <pre className="preview-code">{current.content ?? ""}</pre>
+          ) : (
+            <article className="md preview-md">
+              <Markdown text={current.content} />
+            </article>
+          )
         ) : current.kind === "image" ? (
           current.url ? <img className="preview-image" src={current.url} alt={current.title} /> : <p className="preview-empty">No image to display.</p>
         ) : current.kind === "pdf" ? (
@@ -168,6 +185,16 @@ export function PreviewPanel({ items, selected, onSelect, onCloseTab }: Props) {
             </table>
           ) : (
             <p className="preview-empty">No table to display.</p>
+          )
+        ) : current.kind === "code" ? (
+          mode === "source" || !highlighted ? (
+            <pre className="preview-code">{current.content ?? ""}</pre>
+          ) : (
+            <div className={`preview-hl${language ? ` lang-${language}` : ""}`} data-language={language ?? undefined}>
+              <pre>
+                <code dangerouslySetInnerHTML={{ __html: highlighted }} />
+              </pre>
+            </div>
           )
         ) : (
           <pre className="preview-code">{current.content ?? ""}</pre>

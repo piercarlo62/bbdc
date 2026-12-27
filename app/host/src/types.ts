@@ -1,4 +1,4 @@
-export type GateMode = "manual" | "plan" | "bypass";
+export type GateMode = "chat" | "manual" | "plan" | "bypass";
 export type ThinkingLevel = "none" | "default" | "low" | "medium" | "high" | "max";
 
 export interface BasaltModelConfig {
@@ -22,6 +22,47 @@ export interface AvailableModel {
   downloaded: boolean;
   pack: string | null;
   maxContext: number;
+  /** KV cache choices the catalog recommends for this model. */
+  kvOptions: string[];
+  /** Context sizes offered in the edit dialog, ending at the model's maximum. */
+  contextOptions: number[];
+}
+
+export interface UpdateComponent {
+  current: string;
+  latest: string | null;
+  status: "current" | "available" | "unavailable" | "error";
+  message: string;
+  releaseUrl?: string;
+}
+
+export interface UpdateCheck {
+  checkedAt: string;
+  mcv: UpdateComponent;
+  basalt: UpdateComponent;
+}
+
+export interface GithubVersion {
+  version: string;
+  url: string;
+  publishedAt: string;
+}
+
+export interface UpdateVersions {
+  mcv: GithubVersion[];
+  basalt: GithubVersion[];
+}
+
+export interface UpdateSettings {
+  autoCheck: boolean;
+  repo: string;
+}
+
+export interface StorageInfo {
+  freeBytes: number;
+  totalBytes: number;
+  usedBytes: number;
+  models: Array<{ name: string; sizeBytes: number }>;
 }
 
 export interface DownloadEntry {
@@ -34,6 +75,14 @@ export interface DownloadEntry {
   logTail: string;
   error: string | null;
   updated: number;
+  /** Bytes written so far, including partial files. */
+  bytes: number;
+  /** Size the pack advertises, when known — used for percent and ETA. */
+  totalBytes?: number | null;
+  baselineBytes?: number;
+  rateBytesPerSec: number | null;
+  /** How many times this download has been started. */
+  attempts: number;
 }
 
 export interface CompactionSettings {
@@ -58,6 +107,8 @@ export interface McpServerConfig {
   cwd?: string;
   url?: string;
   headers?: Record<string, string>;
+  /** One line that says what this server is for; the model reads it. */
+  description?: string;
   disabled?: boolean;
 }
 
@@ -67,6 +118,19 @@ export interface CustomToolConfig {
   description: string;
   command?: string;
   enabled?: boolean;
+}
+
+export interface AppearanceSettings {
+  theme: "dark" | "light";
+  font: string;
+  readingSize: number;
+  uiScale: number;
+  replyWidth: "comfortable" | "wide" | "full";
+  density: "comfortable" | "compact";
+  motion: "full" | "reduced";
+  transparency: "opaque" | "translucent";
+  focusReading: boolean;
+  whileBusy: "wait" | "queue";
 }
 
 export interface Config {
@@ -80,8 +144,12 @@ export interface Config {
   toolGroupsOff: string[];
   blockedFolders: string[];
   workspaceRoot: string;
-  web: { provider: string; key: string };
+  web: { provider: string; key: string; withoutAsking: boolean };
+  browser: { enabled: boolean };
   checkpoints: { enabled: boolean };
+  appearance: AppearanceSettings;
+  update: UpdateSettings;
+  debugTrace: { enabled: boolean; dir: string };
   chat: {
     mode: GateMode;
     useTools: boolean;
@@ -137,6 +205,20 @@ export interface Checkpoint {
   hash: string;
   subject: string;
   ts: number;
+  msgs: number | null;
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  body: string;
+  triggers: string[];
+  enabled: boolean;
+  onlyIn: string | null;
+  source: "created" | "added";
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface CheckpointStatus {
@@ -172,6 +254,15 @@ export interface PreviewArtifact {
   content?: string;
 }
 
+export interface ChatResponseSettings {
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  repetitionPenalty?: number;
+  seed?: number;
+  maxTokens?: number;
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
@@ -191,20 +282,41 @@ export interface Chat {
   mode: GateMode;
   useTools: boolean;
   thinking: ThinkingLevel;
+  thinkingBudget?: number;
+  response?: ChatResponseSettings;
   model: string | null;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
 }
 
+export interface FfmpegStatus {
+  exe: string | null;
+  dllDir: string | null;
+  basaltDir: string;
+  ready: boolean;
+  versions: number[];
+  detail: string;
+}
+
+export interface BasaltStats {
+  promptTokens: number;
+  generated: number;
+  tps: number | null;
+  at: number;
+}
+
 export interface BasaltState {
   running: boolean;
   loaded: boolean;
+  /** True while the weights are being read into memory. */
+  loading: boolean;
   model: string | null;
   port: number | null;
   pid: number | null;
   health: Record<string, unknown> | null;
   lastError: string | null;
+  stats: BasaltStats | null;
 }
 
 export interface LogLine {
@@ -229,6 +341,11 @@ export interface ToolCard {
   args: string;
   status: "running" | "done" | "error";
   result?: string;
+  /** Output streamed while the tool was running, so long commands show progress. */
+  output?: string;
+  startedAt?: number;
+  /** Budget asked for by the command (shell), so the timer can show how much is left. */
+  timeoutMs?: number;
 }
 
 export interface AgentEvent {
@@ -241,10 +358,39 @@ export interface AgentEvent {
   message?: string;
 }
 
+export interface MonitorMetrics {
+  gpuUtil: number | null;
+  gpuTemp: number | null;
+  gpuPower: number | null;
+  gpuClock: number | null;
+  energyWh: number | null;
+  vramUsedBytes: number | null;
+  vramTotalBytes: number | null;
+  ramUsedBytes: number | null;
+  ramTotalBytes: number | null;
+  cpuLoad: number | null;
+  diskReadMbps: number | null;
+  pcieRxMbps: number | null;
+  pcieTxMbps: number | null;
+  decodeTps: number | null;
+  prefillTps: number | null;
+  kvUsedTokens: number | null;
+  maxContextTokens: number | null;
+  modelState: number | null;
+  requestsRunning: number | null;
+  requestsWaiting: number | null;
+  gpuName: string | null;
+  cacheParked: number | null;
+  cacheBytes: number | null;
+  prefixHitTokens: number | null;
+  prefixQueryTokens: number | null;
+}
+
 export interface MonitorSnapshot {
   health: Record<string, unknown> | null;
   status: Record<string, unknown> | null;
   metrics: string | null;
+  prometheus?: MonitorMetrics | null;
   models: unknown[];
   logs: LogLine[];
 }

@@ -37,6 +37,13 @@ const ANSWER_CHUNKS = [
   "data: [DONE]\n\n",
 ];
 
+/** A tool call whose finish_reason is wrongly "stop" (Basalt does this under load). */
+const STOP_FINISH_CALL_CHUNKS = [
+  `data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "read_file", arguments: "{\"path\":\"a.txt\"}" } }] }, finish_reason: null }] })}\n\n`,
+  `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`,
+  "data: [DONE]\n\n",
+];
+
 describe("agent loop against a mock Basalt server", () => {
   it("runs a tool call, feeds the result back and answers", async () => {
     const requests: any[] = [];
@@ -106,6 +113,205 @@ describe("agent loop against a mock Basalt server", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
+  it("accepts a new turn after the previous one was stopped", async () => {
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.url === "/apply-template") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ prompt: "" }));
+          return;
+        }
+        if (req.url === "/tokenize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ tokens: [] }));
+          return;
+        }
+        // A slow answer, so the stop lands while it is still streaming.
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const timer = setTimeout(() => res.end(chunkText("Finally.")), 400);
+        // Only a real disconnect cancels the answer (request "close" also fires when the body ends).
+        res.on("close", () => clearTimeout(timer));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-stop-"));
+    const store = new ChatStore(fs.mkdtempSync(path.join(os.tmpdir(), "mcv-chats-")));
+    const chat = store.create({ workspace, mode: "manual" });
+    const loop = new AgentLoop({
+      config: { ...defaultConfig(), workspaceRoot: workspace },
+      logger,
+      registry: createToolRegistry(),
+      sessions: new SessionManager(),
+      getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
+      getModel: () => "mock",
+      emit: () => {},
+      askApproval: async () => "allow",
+      save: (c) => store.save(c),
+    });
+    const first = loop.runTurn(chat, "first");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    loop.stop(chat.id);
+    await first;
+    await loop.runTurn(chat, "second");
+    // The stopped turn leaves only its question behind; the next one runs normally.
+    expect(chat.messages.map((m) => m.role)).toEqual(["user", "user", "assistant"]);
+    expect(chat.messages.at(-1)?.content).toBe("Finally.");
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it("announces a tool call before running it, so long tools show up at once", async () => {
+    const kinds: string[] = [];
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.url === "/apply-template") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ prompt: "" }));
+          return;
+        }
+        if (req.url === "/tokenize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ tokens: [] }));
+          return;
+        }
+        const body = JSON.parse(raw || "{}");
+        const sawToolResult = (body.messages as any[]).some((m) => m.role === "tool");
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end((sawToolResult ? ANSWER_CHUNKS : STOP_FINISH_CALL_CHUNKS).join(""));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-announce-"));
+    fs.writeFileSync(path.join(workspace, "a.txt"), "hello\n", "utf8");
+    const store = new ChatStore(fs.mkdtempSync(path.join(os.tmpdir(), "mcv-chats-")));
+    const chat = store.create({ workspace, mode: "manual" });
+    const loop = new AgentLoop({
+      config: { ...defaultConfig(), workspaceRoot: workspace },
+      logger,
+      registry: createToolRegistry(),
+      sessions: new SessionManager(),
+      getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
+      getModel: () => "mock",
+      emit: (_id, event) => {
+        if (event.kind !== "delta" && event.kind !== "reasoning") kinds.push(event.kind);
+      },
+      askApproval: async () => "allow",
+      save: (c) => store.save(c),
+    });
+    await loop.runTurn(chat, "read a.txt");
+    const start = kinds.indexOf("tool_start");
+    const result = kinds.indexOf("tool_result");
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(result).toBeGreaterThan(start);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it("runs the tool call even when finish_reason wrongly says stop", async () => {
+    const requests: any[] = [];
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.url === "/apply-template") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ prompt: "" }));
+          return;
+        }
+        if (req.url === "/tokenize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ tokens: [] }));
+          return;
+        }
+        const body = JSON.parse(raw || "{}");
+        requests.push(body);
+        const sawToolResult = (body.messages as any[]).some((m) => m.role === "tool");
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end((sawToolResult ? ANSWER_CHUNKS : STOP_FINISH_CALL_CHUNKS).join(""));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-stopfinish-"));
+    fs.writeFileSync(path.join(workspace, "a.txt"), "hello from a.txt\n", "utf8");
+    const store = new ChatStore(fs.mkdtempSync(path.join(os.tmpdir(), "mcv-chats-")));
+    const chat: Chat = store.create({ workspace, mode: "manual" });
+    const loop = new AgentLoop({
+      config: { ...defaultConfig(), workspaceRoot: workspace },
+      logger,
+      registry: createToolRegistry(),
+      sessions: new SessionManager(),
+      getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
+      getModel: () => "mock",
+      emit: () => {},
+      askApproval: async () => "allow",
+      save: (c) => store.save(c),
+    });
+    await loop.runTurn(chat, "read a.txt");
+    expect(requests).toHaveLength(2);
+    expect(chat.messages[1].toolCalls?.[0]?.name).toBe("read_file");
+    expect(chat.messages[2].role).toBe("tool");
+    expect(chat.messages.at(-1)?.content).toBe("The file says hello.");
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  it("executes a tool call the model wrote out as text", async () => {
+    const requests: any[] = [];
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.url === "/apply-template") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ prompt: "" }));
+          return;
+        }
+        if (req.url === "/tokenize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ tokens: [] }));
+          return;
+        }
+        const body = JSON.parse(raw || "{}");
+        requests.push(body);
+        const ranTool = (body.messages as any[]).some((m) => m.role === "tool");
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(
+          ranTool
+            ? chunkText("Recovered.")
+            : chunkText("I would <tool_call><function=read_file><parameter=path>a.txt</parameter></function></tool_call>"),
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-markup-"));
+    const store = new ChatStore(fs.mkdtempSync(path.join(os.tmpdir(), "mcv-chats-")));
+    const chat = store.create({ workspace, mode: "manual" });
+    const loop = new AgentLoop({
+      config: { ...defaultConfig(), workspaceRoot: workspace },
+      logger,
+      registry: createToolRegistry(),
+      sessions: new SessionManager(),
+      getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
+      getModel: () => "mock",
+      emit: () => {},
+      askApproval: async () => "allow",
+      save: (c) => store.save(c),
+    });
+    await loop.runTurn(chat, "read a.txt");
+    expect(requests).toHaveLength(2);
+    expect(chat.messages.some((m) => m.role === "tool" && m.content.includes("no such file"))).toBe(true);
+    expect(chat.messages.at(-1)?.content).toBe("Recovered.");
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
   it("sends one correction when the answer carries dead tool markup", async () => {
     const requests: any[] = [];
     const server = http.createServer((req, res) => {
@@ -129,7 +335,7 @@ describe("agent loop against a mock Basalt server", () => {
         res.end(
           corrected
             ? chunkText("Recovered.")
-            : chunkText("I would <tool_call><function=read_file><parameter=path>a.txt</parameter></function></tool_call>"),
+            : chunkText("I would <tool_call><function=read_file><parameter=path>a.txt"),
         );
       });
     });
@@ -299,6 +505,7 @@ describe("agent loop against a mock Basalt server", () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-shell-"));
     const store = new ChatStore(fs.mkdtempSync(path.join(os.tmpdir(), "mcv-chats-")));
     const chat = store.create({ workspace, mode: "bypass" });
+    let deliverablesAtDone = -1;
     const loop = new AgentLoop({
       config: { ...defaultConfig(), workspaceRoot: workspace },
       logger,
@@ -306,7 +513,11 @@ describe("agent loop against a mock Basalt server", () => {
       sessions: new SessionManager(),
       getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
       getModel: () => "mock",
-      emit: () => {},
+      emit: (_chatId, event) => {
+        if (event.kind === "done") {
+          deliverablesAtDone = chat.messages.filter((m) => (m.deliverables?.length ?? 0) > 0).length;
+        }
+      },
       askApproval: async () => "allow",
       save: (c) => store.save(c),
     });
@@ -314,6 +525,8 @@ describe("agent loop against a mock Basalt server", () => {
     expect(fs.existsSync(path.join(workspace, "out.txt"))).toBe(true);
     const assistant = chat.messages.find((m) => m.role === "assistant" && m.toolCalls?.length);
     expect(assistant?.deliverables?.some((d) => d.name === "out.txt")).toBe(true);
+    // the client refreshes on "done", so the deliverable must already be attached then
+    expect(deliverablesAtDone).toBe(1);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 });

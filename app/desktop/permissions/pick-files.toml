@@ -1,0 +1,10 @@
+# App commands the frontend invokes.
+[[permission]]
+identifier = "allow-pick-files"
+description = "Enables the pick_files command."
+commands.allow = ["pick_files"]
+
+[[permission]]
+identifier = "deny-pick-files"
+description = "Denies the pick_files command."
+commands.deny = ["pick_files"]

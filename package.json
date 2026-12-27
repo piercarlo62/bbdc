@@ -1,9 +1,9 @@
 {
-  "name": "mcv",
+  "name": "bbdc",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "MCV - a desktop client for the Basalt server",
+  "description": "BBDC - Better Basalt Desktop Client",
   "scripts": {
     "dev": "concurrently -n ui,host -c blue,green \"npm:dev:ui\" \"npm:dev:host\"",
     "dev:ui": "npm --prefix app/host run dev:ui",

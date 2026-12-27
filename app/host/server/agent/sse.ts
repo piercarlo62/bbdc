@@ -65,6 +65,36 @@ export class SseAssembler {
   }
 }
 
+/**
+ * Some templates fall back to writing the tool call as text
+ * (`<tool_call><function=name><parameter=x>…</parameter></function></tool_call>`)
+ * instead of native tool_calls. Parse those into real calls so the turn can continue.
+ */
+export function extractToolMarkup(content: string): { content: string; calls: ToolCall[] } {
+  const calls: ToolCall[] = [];
+  let seq = 0;
+  const cleaned = content.replace(
+    /<tool_call>\s*<function=([A-Za-z0-9_.\-:]+)>([\s\S]*?)<\/function>\s*(?:<\/tool_call>)?/g,
+    (_match, rawName: string, body: string) => {
+      const args: Record<string, unknown> = {};
+      const parameter = /<parameter=([A-Za-z0-9_.\-:]+)>([\s\S]*?)<\/parameter>/g;
+      let found: RegExpExecArray | null;
+      while ((found = parameter.exec(body))) {
+        const value = found[2].trim();
+        try {
+          args[found[1]] = JSON.parse(value);
+        } catch {
+          args[found[1]] = value;
+        }
+      }
+      seq += 1;
+      calls.push({ id: `call_markup_${seq}`, name: rawName, arguments: JSON.stringify(args) });
+      return "";
+    },
+  );
+  return { content: cleaned.trim(), calls };
+}
+
 /** Parses complete `data:` events from an SSE buffer, returning the JSON chunks and the remainder. */
 export function parseSseBuffer(buffer: string): { chunks: unknown[]; rest: string } {
   const chunks: unknown[] = [];

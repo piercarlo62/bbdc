@@ -18,7 +18,28 @@ export interface StartOptions {
 }
 
 function emptyState(): BasaltState {
-  return { running: false, loaded: false, model: null, port: null, pid: null, health: null, lastError: null };
+  return { running: false, loaded: false, loading: false, model: null, port: null, pid: null, health: null, lastError: null, stats: null };
+}
+
+/** What one server log line says about weight loading; null when it says nothing. */
+export function serverLineLoading(text: string): boolean | null {
+  const line = text.trim();
+  if (!line) return null;
+  if (/loading model weights/i.test(line)) return true;
+  // "placed cuda0 19.1GiB 362.3s" / "placed gpu0 8.5GiB". A "placed ram …" shard is not the end.
+  if (/(?:^|\s)placed\s+(?:cuda|gpu)\d*\s+[\d.]+\s*GiB\b/i.test(line)) return false;
+  return null;
+}
+
+/** The numbers of a finished request, as printed by the server ("s1 done pp=76394/… tg=96 331.6t/s …"). */
+export function serverDoneStats(
+  text: string,
+): { promptTokens: number; generated: number; tps: number } | null {
+  if (!/s1 done/i.test(text)) return null;
+  const match = /\bpp=(\d+)(?:\/\d+c)?\b[^\n]*?\btg=(\d+)\s+([\d.]+)\s*t\/s\b/i.exec(text);
+  return match
+    ? { promptTokens: Number(match[1]), generated: Number(match[2]), tps: Number(match[3]) }
+    : null;
 }
 
 export async function freePort(): Promise<number> {
@@ -41,6 +62,12 @@ export class BasaltLifecycle {
   private listeners = new Set<Listener>();
   private poll: NodeJS.Timeout | null = null;
   private stopping: Promise<void> | null = null;
+  /** The server said it is reading weights (its own progress lines). */
+  private serverLoading = false;
+  /** One load at a time: a second request joins the first instead of racing the server. */
+  private loadInFlight: Promise<{ ok: boolean; error?: string }> | null = null;
+  /** Bounded recovery when the server dies on its own (a crash, not a requested stop). */
+  private crashRestarts = 0;
 
   constructor(
     private config: McvConfig,
@@ -81,6 +108,24 @@ export class BasaltLifecycle {
     this.emit();
   }
 
+/**
+ * The server prints its own progress while the weights are read. Following those lines
+ * keeps us from declaring a load failed when the server is merely busy streaming GiB.
+ */
+  private handleServerLine(line: string, level: "info" | "warn"): void {
+    const text = line.trim();
+    if (text) this.logger.raw(text, level);
+    const done = serverDoneStats(text);
+    if (done) {
+      this.patch({ stats: { ...done, at: Date.now() } });
+      return;
+    }
+    const loading = serverLineLoading(text);
+    if (loading === null) return;
+    this.serverLoading = loading;
+    this.patch({ loading });
+  }
+
   baseUrl(): string | null {
     if (!this.state.running || !this.state.port) return null;
     return `http://${this.config.server.host || "127.0.0.1"}:${this.state.port}`;
@@ -109,7 +154,7 @@ export class BasaltLifecycle {
       return { ok: false, error: written.error };
     }
     this.logger.info(`Wrote ${written.path} (port ${port})`);
-    this.patch({ running: false, loaded: false, model: null, port, pid: null, lastError: null });
+    this.patch({ running: false, loaded: false, loading: false, stats: null, model: null, port, pid: null, lastError: null });
 
     const apiKey = sanitizeApiKey(this.config.server.apiKey);
     const args = ["serve", "--config", written.path, "--api-key", apiKey];
@@ -124,18 +169,25 @@ export class BasaltLifecycle {
     this.child = child;
 
     child.stdout?.on("data", (buf: Buffer) => {
-      for (const line of buf.toString("utf8").split(/\r?\n/)) this.logger.raw(line, "info");
+      for (const line of buf.toString("utf8").split(/\r?\n/)) this.handleServerLine(line, "info");
     });
+    let stderrTail = "";
     child.stderr?.on("data", (buf: Buffer) => {
-      for (const line of buf.toString("utf8").split(/\r?\n/)) this.logger.raw(line, "warn");
+      const text = buf.toString("utf8");
+      stderrTail = (stderrTail + text).slice(-2000);
+      for (const line of text.split(/\r?\n/)) this.handleServerLine(line, "warn");
     });
     child.on("exit", (code, signal) => {
       this.logger.warn(`basalt exited code=${code} signal=${signal}`);
       this.child = null;
       this.client = null;
+      this.serverLoading = false;
       this.stopPoll();
-      if (this.state.running) {
-        this.patch({ running: false, loaded: false, health: null, lastError: `exited (${code ?? signal})` });
+      if (this.state.running && !this.stopping) {
+        const detail = stderrTail.trim().split(/\r?\n/).filter(Boolean).at(-1);
+        this.patch({ running: false, loaded: false, loading: false, health: null, stats: null, lastError: detail ?? `exited (${code ?? signal})` });
+        // The server died on its own (a crash): bring it and the selected model back.
+        void this.recoverAfterCrash();
       }
     });
     child.on("error", (err) => {
@@ -159,11 +211,17 @@ export class BasaltLifecycle {
     if (options.load !== false) {
       const selected = this.config.models.filter((m) => m.selected !== false);
       const targets = selected.length > 0 ? selected : this.config.models.slice(0, 1);
+      if (targets.length) this.patch({ loading: true });
       for (const model of targets) {
         const alias = model.alias || model.model;
         const loaded = await this.load(alias, options.timeoutMs ?? 600_000);
-        if (!loaded.ok) this.logger.warn(`load ${alias} failed: ${loaded.error ?? "unknown"}`);
+        if (!loaded.ok && this.serverLoading) {
+          this.logger.info(`load ${alias}: the server is still reading the weights`);
+        } else if (!loaded.ok) {
+          this.logger.warn(`load ${alias} failed: ${loaded.error ?? "unknown"}`);
+        }
       }
+      this.patch({ loading: false });
     }
     return { ok: true };
   }
@@ -212,7 +270,13 @@ export class BasaltLifecycle {
     if (!this.client || !this.state.running) return this.state;
     try {
       const health = (await this.client.health()) as Record<string, unknown>;
-      this.patch({ health, loaded: health.loaded === true, model: (health.model as string) ?? this.state.model });
+      const loaded = health.loaded === true;
+      this.patch({
+        health,
+        loaded,
+        loading: loaded ? false : this.serverLoading,
+        model: (health.model as string) ?? this.state.model,
+      });
     } catch (e) {
       this.logger.warn(`health refresh failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -220,26 +284,71 @@ export class BasaltLifecycle {
   }
 
   async load(model?: string, timeoutMs = 600_000): Promise<{ ok: boolean; error?: string }> {
+    if (this.loadInFlight) {
+      this.logger.info("a model load is already running; waiting for it");
+      return this.loadInFlight;
+    }
     if (!this.client) return { ok: false, error: "server is not running" };
+    // The server already announced that it is reading weights: asking again makes the
+    // control call fail while the machine is busy, which used to look like a failed load.
+    if (this.serverLoading) {
+      this.patch({ loading: true });
+      return { ok: true };
+    }
+    const pending = this.doLoad(model, timeoutMs).finally(() => {
+      this.loadInFlight = null;
+    });
+    this.loadInFlight = pending;
+    return pending;
+  }
+
+  private async doLoad(model: string | undefined, timeoutMs: number): Promise<{ ok: boolean; error?: string }> {
+    this.patch({ loading: true, lastError: null });
     try {
-      const body = (await this.withTimeout(this.client.control("load", model, timeoutMs), timeoutMs)) as Record<string, unknown>;
-      this.patch({ loaded: true, model: (body.model as string) ?? model ?? this.state.model });
+      const body = (await this.withTimeout(this.client!.control("load", model, timeoutMs), timeoutMs)) as Record<string, unknown>;
+      this.patch({ loaded: true, loading: false, model: (body.model as string) ?? model ?? this.state.model });
+      // The weights are in memory: the crash-recovery budget starts over.
+      this.crashRestarts = 0;
       return { ok: true };
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
-      this.patch({ lastError: error });
+      if (this.serverLoading) {
+        // The weights are still being read; the failed call does not mean the load failed.
+        this.logger.warn(`load ${model ?? ""} was interrupted while the server is still reading weights`);
+        this.patch({ loading: true });
+        return { ok: false, error };
+      }
+      this.patch({ lastError: error, loading: false });
       return { ok: false, error };
     }
   }
 
   async unload(): Promise<{ ok: boolean; error?: string }> {
     if (!this.client) return { ok: false, error: "server is not running" };
+    this.serverLoading = false;
     try {
       await this.client.control("unload");
-      this.patch({ loaded: false, model: null });
+      this.patch({ loaded: false, loading: false, stats: null, model: null });
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  private async recoverAfterCrash(): Promise<void> {
+    // A real load takes ~7 minutes here, so the budget is counted in crashes, not minutes:
+    // a successful load puts it back to zero.
+    if (this.crashRestarts >= 3) {
+      this.logger.error("Basalt crashed again after three automatic restarts; leaving it stopped so you can look at the logs");
+      return;
+    }
+    this.crashRestarts += 1;
+    this.logger.warn(`Basalt stopped unexpectedly; restarting it (${this.crashRestarts}/3)`);
+    try {
+      const result = await this.start();
+      if (!result.ok) this.logger.error(`recovery failed: ${result.error ?? "unknown"}`);
+    } catch (e) {
+      this.logger.error(`recovery failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -286,12 +395,13 @@ export class BasaltLifecycle {
 
   private async doStop(): Promise<void> {
     this.stopPoll();
+    this.serverLoading = false;
     const child = this.child;
     this.child = null;
     const client = this.client;
     this.client = null;
     const wasLoaded = this.state.loaded;
-    this.patch({ running: false, loaded: false, model: null, pid: null, health: null });
+    this.patch({ running: false, loaded: false, loading: false, stats: null, model: null, pid: null, health: null });
     // Unload the model first so the server frees the weights before the process goes.
     if (client && wasLoaded) {
       try {

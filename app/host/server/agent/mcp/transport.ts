@@ -57,10 +57,13 @@ export class StdioTransport implements Transport {
   ) {}
 
   async start(): Promise<void> {
+    // On Windows a bare `npx`/`node` shim cannot be spawned without a shell (`spawn npx` → ENOENT).
+    const isWindows = process.platform === "win32";
     const child = spawn(this.spec.command, this.spec.args ?? [], {
       cwd: this.spec.cwd,
       env: this.spec.env ? { ...process.env, ...this.spec.env } : process.env,
       windowsHide: true,
+      shell: isWindows,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;

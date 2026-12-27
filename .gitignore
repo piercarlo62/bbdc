@@ -1,3 +1,4 @@
+# Dependencies and build output
 node_modules/
 dist/
 target/
@@ -5,3 +6,23 @@ app/host/server/public/
 app/desktop/gen/
 *.log
 .DS_Store
+
+# Runtime data (chats, checkpoints, downloads, tokens)
+Logs/
+*.session-log.json
+
+# Workspace clutter from local testing
+coding/
+doc.txt
+make_test_pdf.py
+app/host/*.png
+app/host/*.txt
+app/host/*.tsv
+app/host/seedcamp*
+app/host/sc_*
+app/host/news_index.txt
+app/host/typeform_questions.txt
+
+# Local overrides
+.env
+.env.*

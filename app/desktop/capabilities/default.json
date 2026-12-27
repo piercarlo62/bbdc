@@ -3,5 +3,14 @@
   "identifier": "default",
   "description": "MCV default permissions",
   "windows": ["main"],
-  "permissions": ["dialog:default"]
+  "remote": {
+    "urls": ["http://127.0.0.1:*"]
+  },
+  "permissions": [
+    "dialog:default",
+    "allow-export-file",
+    "allow-save-file",
+    "allow-pick-files",
+    "allow-pick-folder"
+  ]
 }

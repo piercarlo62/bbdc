@@ -1,8 +1,8 @@
 {
-  "name": "mcv-desktop",
+  "name": "bbdc-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Tauri shell for MCV",
+  "description": "Tauri shell for BBDC (Better Basalt Desktop Client)",
   "scripts": {
     "tauri": "tauri"
   }

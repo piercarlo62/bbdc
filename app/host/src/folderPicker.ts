@@ -81,6 +81,24 @@ export async function pickFiles(): Promise<PickedFile[]> {
   });
 }
 
+/**
+ * Save a text file where the user chooses: the Rust-side save dialog writes the
+ * bytes, so it works whether the app is served over HTTP or a Tauri protocol.
+ */
+export async function saveTextFile(name: string, contents: string): Promise<boolean> {
+  try {
+    // the native "Save as" picker first
+    await invoke("save_file", { defaultPath: name, contents });
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("cancelled")) return false;
+    // no dialog available: write it straight to the Downloads folder
+    await invoke("export_file", { name, contents });
+    return true;
+  }
+}
+
 function browserFolder(): Promise<string | null> {
   return new Promise((resolve) => {
     const input = document.createElement("input");

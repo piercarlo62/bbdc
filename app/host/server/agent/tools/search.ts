@@ -15,7 +15,7 @@ export const globTool: Tool = {
     required: ["pattern"],
   },
   readOnlyHint: true,
-  group: "search",
+  group: "find",
   async run(args, ctx) {
     const pattern = str(args.pattern);
     if (!pattern) throw new ToolError("pattern is empty");
@@ -43,7 +43,7 @@ export const grepTool: Tool = {
     required: ["pattern"],
   },
   readOnlyHint: true,
-  group: "search",
+  group: "find",
   async run(args, ctx) {
     const pattern = str(args.pattern);
     if (!pattern) throw new ToolError("pattern is empty");

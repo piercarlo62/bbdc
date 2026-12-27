@@ -7,6 +7,8 @@ export interface ToolContext {
   config: McvConfig;
   logger: Logger;
   signal?: AbortSignal;
+  /** Live output chunks while a tool runs (used to show progress in the chat). */
+  onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
 }
 
 export interface Classification {

@@ -1,8 +1,8 @@
 [package]
-name = "mcv"
+name = "bbdc"
 version = "0.1.0"
 edition = "2021"
-description = "MCV — a desktop client for the Basalt server"
+description = "BBDC - Better Basalt Desktop Client"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

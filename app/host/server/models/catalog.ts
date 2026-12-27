@@ -11,7 +11,11 @@ interface RawCatalogEntry {
   maxGpus: number;
   expertsInRam: boolean;
   pack: string | null;
+  /** The exact file names the repo publishes, when the catalog lists them. */
+  packs?: string[];
   guide: string | null;
+  /** Recommended KV modes and context size for this model. */
+  recommend?: { kv?: string[]; context?: number };
 }
 
 /** The published pack file for a catalog id, when it differs from the id. */
@@ -30,14 +34,52 @@ const PACK_FILES: Record<string, string> = {
 };
 
 /** Basalt ships its model catalog at docs/models/models.json. */
-export function readCatalog(basaltRoot: string): RawCatalogEntry[] {
-  const file = path.join(basaltRoot, "docs", "models", "models.json");
+/** The docs live inside the installed release folder, which is nested under the Basalt root. */
+function catalogFiles(basaltRoot: string): string[] {
+  const direct = path.join(basaltRoot, "docs", "models", "models.json");
+  const found: string[] = [];
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { models?: RawCatalogEntry[] };
-    return Array.isArray(raw.models) ? raw.models : [];
+    if (fs.statSync(direct).isFile()) found.push(direct);
   } catch {
-    return [];
+    /* keep looking */
   }
+  const walk = (dir: string, depth: number): void => {
+    if (depth < 0 || found.length) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const candidate = path.join(dir, entry.name, "docs", "models", "models.json");
+      try {
+        if (fs.statSync(candidate).isFile()) {
+          found.push(candidate);
+          return;
+        }
+      } catch {
+        /* not here */
+      }
+      walk(path.join(dir, entry.name), depth - 1);
+      if (found.length) return;
+    }
+  };
+  walk(basaltRoot, 3);
+  return found;
+}
+
+export function readCatalog(basaltRoot: string): RawCatalogEntry[] {
+  for (const file of catalogFiles(basaltRoot)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { models?: RawCatalogEntry[] };
+      if (Array.isArray(raw.models) && raw.models.length) return raw.models;
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return [];
 }
 
 /** Every `.basalt` pack in the models folder, keyed by its file stem. */
@@ -62,18 +104,31 @@ export interface AvailableModel {
   downloaded: boolean;
   pack: string | null;
   maxContext: number;
+  kvOptions: string[];
+  contextOptions: number[];
+}
+
+const DEFAULT_KV = ["int8", "fp16", "nvfp4"];
+
+/** Context choices from a quarter of the maximum down to it, like the thinking levels. */
+function contextOptionsFor(maxContext: number): number[] {
+  const top = Math.max(4096, maxContext || 131_072);
+  const steps = [top / 8, top / 4, top / 2, top].map((value) => Math.round(value / 32768) * 32768 || value);
+  return [...new Set(steps)].filter((value) => value >= 4096 && value <= top).sort((a, b) => a - b);
 }
 
 function matchDownload(entry: RawCatalogEntry, downloaded: Map<string, string>): [string, string] | undefined {
   const expected = PACK_FILES[entry.id];
+  const strip = (name: string): string => name.replace(/\.basalt$/i, "").toLowerCase();
+  const names = new Set(
+    [entry.id, expected, ...(Array.isArray(entry.packs) ? entry.packs : [])]
+      .filter((name): name is string => Boolean(name))
+      .flatMap((name) => [name.toLowerCase(), strip(name)]),
+  );
   return [...downloaded.entries()].find(([stem, file]) => {
-    const base = path.basename(file, path.extname(file));
-    return (
-      stem.toLowerCase() === entry.id.toLowerCase() ||
-      base.toLowerCase() === entry.id.toLowerCase() ||
-      (expected !== undefined && base.toLowerCase() === expected.toLowerCase()) ||
-      base.toLowerCase().startsWith(entry.id.toLowerCase())
-    );
+    const base = path.basename(file, path.extname(file)).toLowerCase();
+    // Exact names only: a half-finished `…-NVFP4.basalt` must not read as the whole pack.
+    return names.has(stem.toLowerCase()) || names.has(base);
   });
 }
 
@@ -90,6 +145,8 @@ export function availableModels(config: McvConfig): AvailableModel[] {
       downloaded: !!match,
       pack: entry.pack,
       maxContext: entry.maxContext,
+      kvOptions: [...new Set([...(entry.recommend?.kv ?? []), ...DEFAULT_KV])].filter(Boolean),
+      contextOptions: contextOptionsFor(entry.maxContext || entry.recommend?.context || 131_072),
     };
   });
 
@@ -118,7 +175,7 @@ export function availableModels(config: McvConfig): AvailableModel[] {
     const lower = stem.toLowerCase();
     const matched = [...known].some((key) => lower === key || lower.startsWith(key));
     if (!matched) {
-      list.push({ id: stem, name: stem, file, downloaded: true, pack: null, maxContext: 0 });
+      list.push({ id: stem, name: stem, file, downloaded: true, pack: null, maxContext: 0, kvOptions: [...DEFAULT_KV], contextOptions: contextOptionsFor(131_072) });
     }
   }
   return list;
