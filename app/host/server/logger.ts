@@ -76,6 +76,11 @@ export class Logger {
     return this.lines.slice(-count);
   }
 
+  /** Where the detailed trace is written; null turns tracing off. */
+  traceFile(): string | null {
+    return this.traceDir ? path.join(this.traceDir, "mcv-trace.log") : null;
+  }
+
   /** Where the detailed step-by-step trace is written; null turns it off. */
   setTrace(dir: string | null): void {
     this.traceDir = dir && dir.trim() ? dir.trim() : null;

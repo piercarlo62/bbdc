@@ -13,7 +13,6 @@ Logs/
 
 # Workspace clutter from local testing
 coding/
-doc.txt
 make_test_pdf.py
 app/host/*.png
 app/host/*.txt
@@ -26,3 +25,6 @@ app/host/typeform_questions.txt
 # Local overrides
 .env
 .env.*
+
+# Local publishing notes
+publish-checklist.md

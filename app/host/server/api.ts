@@ -267,8 +267,37 @@ export class ApiServer {
         case "models.unload":
           send(ws, { type: "basalt.state", state: await this.control("unload") });
           return;
-        case "ffmpeg.probe":
-        case "ffmpeg.status":
+        case "debug.read": {
+          const file = this.opts.logger.traceFile();
+          if (!file) {
+            send(ws, { type: "debug.log", enabled: false, path: null, text: "", lines: 0 });
+            return;
+          }
+          try {
+            const stat = fs.statSync(file);
+            const all = fs.readFileSync(file, "utf8");
+            const text = all.length > 200_000 ? all.slice(-200_000) : all;
+            send(ws, {
+              type: "debug.log",
+              enabled: true,
+              path: file,
+              text,
+              lines: all.split("\n").length,
+              size: stat.size,
+            });
+          } catch (e) {
+            send(ws, {
+              type: "debug.log",
+              enabled: true,
+              path: file,
+              text: "",
+              lines: 0,
+              error: e instanceof Error ? e.message : String(e),
+            });
+          }
+          return;
+        }
+        case "ffmpeg.probe":        case "ffmpeg.status":
           send(ws, { type: "ffmpeg.status", status: probeFfmpeg(this.basaltBinDir()) });
           return;
         case "ffmpeg.install": {

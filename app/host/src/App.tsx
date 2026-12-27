@@ -74,6 +74,7 @@ export function App() {
   const [awaitingModel, setAwaitingModel] = useState(false);
   const [ffmpeg, setFfmpeg] = useState<FfmpegStatus | null>(null);
   const [ffmpegProgress, setFfmpegProgress] = useState<{ phase: string; loaded: number; total: number | null } | null>(null);
+  const [debugLog, setDebugLog] = useState<{ enabled: boolean; path: string | null; text: string; lines: number; error: string | null } | null>(null);
   const ffmpegProgressAt = useRef(0);
   const previewBoxRef = useRef<HTMLDivElement | null>(null);
   const resizing = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -118,6 +119,15 @@ export function App() {
         case "basalt.state":
           setBasalt(msg.state);
           if (msg.result && !msg.result.ok) setNotice(`Basalt: ${msg.result.error}`);
+          break;
+        case "debug.log":
+          setDebugLog({
+            enabled: !!msg.enabled,
+            path: (msg.path as string) ?? null,
+            text: String(msg.text ?? ""),
+            lines: Number(msg.lines ?? 0),
+            error: (msg.error as string) ?? null,
+          });
           break;
         case "ffmpeg.status":
           setFfmpeg(msg.status as FfmpegStatus);
@@ -656,6 +666,10 @@ export function App() {
     clientRef.current?.send({ type: "ffmpeg.probe" });
   }
 
+  function openDebugLog() {
+    clientRef.current?.send({ type: "debug.read" });
+  }
+
   function installFfmpeg() {
     setNotice("Looking for FFmpeg libraries…");
     clientRef.current?.send({ type: "ffmpeg.install" });
@@ -734,7 +748,8 @@ export function App() {
             onProbeFfmpeg={probeFfmpeg}
             onInstallFfmpeg={installFfmpeg}
             ffmpegProgress={ffmpegProgress}
-            onOpenLogs={() => setView("logs")}
+            onOpenDebugLog={openDebugLog}
+            debugLog={debugLog}
             onClose={() => setView("chat")}
           />
         )}

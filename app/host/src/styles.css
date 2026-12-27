@@ -580,6 +580,21 @@ textarea { resize: vertical; }
 .model-row__actions { display: flex; gap: 8px; justify-content: flex-end; width: 100%; }
 .ffmpeg-progress { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .ffmpeg-progress small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.debug-log { display: flex; flex-direction: column; gap: 8px; width: min(880px, 90vw); max-height: 80vh; text-align: left; }
+.debug-log__body {
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
 .download-row { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; }
 .download-row.is-running { border-color: var(--accent-soft-border); }
 .download-row__head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

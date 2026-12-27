@@ -44,7 +44,8 @@ interface Props {
   ffmpegProgress: { phase: string; loaded: number; total: number | null } | null;
   onProbeFfmpeg: () => void;
   onInstallFfmpeg: () => void;
-  onOpenLogs: () => void;
+  onOpenDebugLog: () => void;
+  debugLog: { enabled: boolean; path: string | null; text: string; lines: number; error: string | null } | null;
   onClose: () => void;
 }
 
@@ -152,7 +153,8 @@ export function SettingsView({
   ffmpegProgress,
   onProbeFfmpeg,
   onInstallFfmpeg,
-  onOpenLogs,
+  onOpenDebugLog,
+  debugLog,
   onClose,
 }: Props) {
   const [section, setSection] = useState("appearance");
@@ -175,6 +177,7 @@ export function SettingsView({
   const [editingModel, setEditingModel] = useState<number | null>(null);
   /** The list as it was when the edit panel opened, so Cancel can put it back. */
   const [editSnapshot, setEditSnapshot] = useState<Config["models"] | null>(null);
+  const [debugOpen, setDebugOpen] = useState(false);
 
   // the Basalt install (and the models folder) can change outside Settings — follow it
   useEffect(() => {
@@ -1055,15 +1058,24 @@ export function SettingsView({
             <h3 className="settings-subhead">Diagnostics</h3>
             <div className="setting-row">
               <div className="setting-row__copy">
-                <strong>View logs</strong>
-                <p className="hint">Downloads, preparation and engine failures include their original messages here.</p>
+                <strong>View debug log</strong>
+                <p className="hint">
+                  The detailed step-by-step trace (requests, tools, downloads) is written when debug logging is
+                  on. Turn it on under <em>Debug trace log</em> (Context and memory).
+                </p>
               </div>
-              <button onClick={onOpenLogs}>View logs</button>
+              <button onClick={() => { onOpenDebugLog(); setDebugOpen(true); }}>View debug log</button>
             </div>
+            {debugLog && !debugLog.enabled && (
+              <p className="hint" role="status">
+                Debug logging is off — enable <em>Debug trace log</em> (Context and memory) and the log will appear
+                here.
+              </p>
+            )}
 
             <h3 className="settings-subhead">Privacy</h3>
             <p className="hint">
-              MCV sends no usage telemetry. Conversations stay on this computer, in BBDC's data folder. The Basalt server
+              BBDC sends no usage telemetry. Conversations stay on this computer, in BBDC's data folder. The Basalt server
               runs locally. Connected tools access the resources you configure.
             </p>
           </section>
@@ -1074,6 +1086,20 @@ export function SettingsView({
           {saved && (
             <div className="save-toast" role="status">
               <span className="ok">✓</span> Settings saved
+            </div>
+          )}
+          {debugOpen && debugLog?.enabled && (
+            <div className="approval-backdrop">
+              <div className="approval-card debug-log">
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                  <h3>Debug trace log</h3>
+                  <button type="button" onClick={() => setDebugOpen(false)}>Close</button>
+                </div>
+                <p className="hint">
+                  {debugLog.path} · {debugLog.lines.toLocaleString("en-US")} lines · {formatBytes(debugLog.text.length)}
+                </p>
+                <pre className="debug-log__body">{debugLog.text.trim() || "(empty)"}</pre>
+              </div>
             </div>
           )}
         </div>
