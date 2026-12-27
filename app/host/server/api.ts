@@ -1027,6 +1027,25 @@ export class ApiServer {
       return;
     }
 
+    // The page asks the host to hand a web address to the default browser. Doing it here (same origin) avoids
+    // relying on a Tauri command from remote-served content.
+    if (pathname === "/api/open" && req.method === "GET") {
+      const target = url.searchParams.get("url") ?? "";
+      if (!/^https?:\/\//i.test(target)) {
+        res.writeHead(400, { "Content-Type": "text/plain" });
+        res.end("only http(s) links can be opened");
+        return;
+      }
+      this.opts.logger.info(`opening in the browser: ${target}`);
+      const child = spawn("cmd", ["/c", "start", "", target], { stdio: "ignore", windowsHide: true });
+      child.on("error", () => {
+        this.opts.logger.warn(`could not open ${target}`);
+      });
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     if (pathname === "/api/models/catalog" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ available: availableModels(this.opts.config), hfFound: findHf() !== null }));
