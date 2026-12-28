@@ -312,6 +312,8 @@ export interface BasaltStats {
   promptTokens: number;
   generated: number;
   tps: number | null;
+  /** The server's own time to first token for that request, in milliseconds. */
+  ttftMs: number | null;
   at: number;
 }
 

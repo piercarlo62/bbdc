@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { isInside } from "./agent/tools/registry.js";
 import { kindOfFile, mergeDeliverables, WorkspaceTracker } from "./agent/deliverables.js";
-import { parseMetrics, sampleGpuSensors } from "./monitor.js";
+import { parseMetrics, sampleGpuSensors, sampleSystemSensors } from "./monitor.js";
 import { addSkillFolder, createSkill, deleteSkill, listSkills, toggleSkill, updateSkill } from "./skills.js";
 import { APP_REPO, BASALT_REPO, checkUpdates, ghReleases, installAppUpdate, updateBasalt } from "./updates.js";
 import { ensureVideoDlls, findBasaltBinary, probeFfmpeg } from "./ffmpeg.js";
@@ -811,12 +811,21 @@ export class ApiServer {
     } else if (metricsRaw != null) {
       metricsJson = metricsRaw;
     }
-    const sensors = await sampleGpuSensors();
+    const [sensors, system] = await Promise.all([sampleGpuSensors(), sampleSystemSensors()]);
     const prometheus = parseMetrics(metricsJson);
-    // Prefer the engine's own numbers, fall back to nvidia-smi for clock/power.
+    // The engine's own numbers are authoritative when the server is up; the OS and nvidia-smi fill in
+    // (or replace) them so the cards keep reading while no model is running.
     prometheus.gpuClock = prometheus.gpuClock ?? sensors.gpuClock;
     prometheus.energyWh = sensors.energyWh;
     prometheus.gpuPower = prometheus.gpuPower ?? sensors.power;
+    prometheus.gpuUtil = prometheus.gpuUtil ?? sensors.util;
+    prometheus.gpuTemp = prometheus.gpuTemp ?? sensors.temp;
+    prometheus.vramUsedBytes = prometheus.vramUsedBytes ?? sensors.memUsedBytes;
+    prometheus.vramTotalBytes = prometheus.vramTotalBytes ?? sensors.memTotalBytes;
+    prometheus.cpuLoad = prometheus.cpuLoad ?? system.cpuLoad;
+    prometheus.diskReadMbps = prometheus.diskReadMbps ?? system.diskReadMbps;
+    prometheus.ramUsedBytes = prometheus.ramUsedBytes ?? system.ramUsedBytes;
+    prometheus.ramTotalBytes = prometheus.ramTotalBytes ?? system.ramTotalBytes;
     const metrics = metricsJson == null ? null : JSON.stringify(metricsJson);
     const models = client ? ((await client.models().catch(() => null)) as { data?: unknown[] } | null)?.data ?? [] : [];
     return {

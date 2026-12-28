@@ -128,28 +128,142 @@ export function parseMetrics(payload: unknown): MonitorMetrics {
 /** Backwards-compatible name for the old Prometheus parser. */
 export const parsePrometheus = parseMetrics;
 
+export interface GpuSensors {
+  gpuClock: number | null;
+  power: number | null;
+  energyWh: number | null;
+  /** Utilisation in percent, temperature in °C, memory in bytes. */
+  util: number | null;
+  temp: number | null;
+  memUsedBytes: number | null;
+  memTotalBytes: number | null;
+}
+
+export interface SystemSensors {
+  cpuLoad: number | null;
+  diskReadMbps: number | null;
+  ramUsedBytes: number | null;
+  ramTotalBytes: number | null;
+}
+
+const MISSING = { gpuClock: null, power: null, energyWh: null, util: null, temp: null, memUsedBytes: null, memTotalBytes: null };
+const SYSTEM_MISSING = { cpuLoad: null, diskReadMbps: null, ramUsedBytes: null, ramTotalBytes: null };
+
+const numberOrNull = (value: string | undefined): number | null => {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
 let energyWh = 0;
 let lastPowerSample: { power: number; at: number } | null = null;
 
-/** The GPU's clock and power from nvidia-smi; the power is integrated into an "energy since start" figure. */
-export async function sampleGpuSensors(): Promise<{ gpuClock: number | null; power: number | null; energyWh: number | null }> {
-  const result = await runProcess("nvidia-smi", ["--query-gpu=clocks.gr,power.draw", "--format=csv,noheader,nounits"], {
-    timeoutMs: 5000,
-  });
-  if (result.code !== 0) return { gpuClock: null, power: null, energyWh: null };
+/**
+ * The GPU's own readings from nvidia-smi: clock, power, utilisation, temperature and memory. These work
+ * whether or not the Basalt server is running, so the cards keep showing live data like Task Manager.
+ */
+/** One nvidia-smi CSV row (clock MHz, power W, util %, temp °C, memory MiB used/total) into readings. */
+export function parseGpuSensorRow(line: string): Omit<GpuSensors, "energyWh"> {
+  const fields = line.split(",").map((field) => field.trim());
+  const clock = numberOrNull(fields[0]);
+  const power = numberOrNull(fields[1]);
+  const memUsed = numberOrNull(fields[4]);
+  const memTotal = numberOrNull(fields[5]);
+  return {
+    gpuClock: clock,
+    power,
+    util: numberOrNull(fields[2]),
+    temp: numberOrNull(fields[3]),
+    memUsedBytes: memUsed === null ? null : Math.round(memUsed * 1024 * 1024),
+    memTotalBytes: memTotal === null ? null : Math.round(memTotal * 1024 * 1024),
+  };
+}
+
+export async function sampleGpuSensors(): Promise<GpuSensors> {
+  const result = await runProcess(
+    "nvidia-smi",
+    [
+      "--query-gpu=clocks.gr,power.draw,utilization.gpu,temperature.gpu,memory.used,memory.total",
+      "--format=csv,noheader,nounits",
+    ],
+    { timeoutMs: 5000 },
+  );
+  if (result.code !== 0) return { ...MISSING };
   const first = result.stdout.split(/\r?\n/).find((line) => line.trim());
-  if (!first) return { gpuClock: null, power: null, energyWh: null };
-  const clock = Number(first.split(",")[0]?.trim());
-  const power = Number(first.split(",")[1]?.trim());
+  if (!first) return { ...MISSING };
+  const parsed = parseGpuSensorRow(first);
   const now = Date.now();
-  const powerValue = Number.isFinite(power) ? power : 0;
+  const powerValue = parsed.power ?? 0;
   if (lastPowerSample) {
     energyWh += powerValue * ((now - lastPowerSample.at) / 3_600_000);
   }
   lastPowerSample = { power: powerValue, at: now };
+  return { ...parsed, energyWh };
+}
+
+/**
+ * Host-level readings (the ones Task Manager shows) from Windows itself: processor load, physical-disk
+ * read throughput and RAM use. Independent of Basalt, so the cards stay populated with the model idle.
+ */
+export async function sampleSystemSensors(): Promise<SystemSensors> {
+  if (process.platform !== "win32") return { ...SYSTEM_MISSING };
+  // The disk counter comes from the formatted WMI class rather than Get-Counter: the performance
+  // counter names are localized on some machines, while the class is not.
+  const command = [
+    "$cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average;",
+    "$os = Get-CimInstance Win32_OperatingSystem;",
+    "$disk = $null;",
+    "try {",
+    "  $row = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction Stop | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1;",
+    "  if ($row) { $disk = $row.DiskReadBytesPersec }",
+    "} catch {}",
+    "if ($disk -eq $null) {",
+    "  try { $disk = (Get-Counter '\\PhysicalDisk(_Total)\\Disk Read Bytes/sec').CounterSamples[0].CookedValue } catch {}",
+    "}",
+    "[pscustomobject]@{",
+    "  cpu = $cpu;",
+    "  ramUsedKb = ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory);",
+    "  ramTotalKb = $os.TotalVisibleMemorySize;",
+    "  diskBps = $disk",
+    "} | ConvertTo-Json -Compress",
+  ].join(" ");
+  const result = await runProcess(
+    "powershell",
+    ["-NoProfile", "-NonInteractive", "-Command", command],
+    { timeoutMs: 10_000 },
+  );
+  if (result.code !== 0) return { ...SYSTEM_MISSING };
+  const line = result.stdout.split(/\r?\n/).find((entry) => entry.trim().startsWith("{"));
+  if (!line) return { ...SYSTEM_MISSING };
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(line.trim()) as Record<string, unknown>;
+  } catch {
+    return { ...SYSTEM_MISSING };
+  }
+  return parseSystemSensorJson(payload);
+}
+
+/** A JSON value that may be a number or its string form; null when absent or not numeric. */
+const jsonNumber = (value: unknown): number | null => {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+};
+
+/** The JSON the PowerShell probe prints: processor load %, RAM in KB, disk read bytes/s. */
+export function parseSystemSensorJson(payload: Record<string, unknown>): SystemSensors {
+  const used = jsonNumber(payload.ramUsedKb);
+  const total = jsonNumber(payload.ramTotalKb);
+  const disk = jsonNumber(payload.diskBps);
   return {
-    gpuClock: Number.isFinite(clock) ? clock : null,
-    power: Number.isFinite(power) ? power : null,
-    energyWh,
+    cpuLoad: jsonNumber(payload.cpu),
+    ramUsedBytes: used === null ? null : Math.round(used * 1024),
+    ramTotalBytes: total === null ? null : Math.round(total * 1024),
+    diskReadMbps: disk === null ? null : disk / (1024 * 1024),
   };
 }

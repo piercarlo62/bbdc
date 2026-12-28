@@ -32,15 +32,20 @@ export function serverLineLoading(text: string): boolean | null {
   return null;
 }
 
-/** The numbers of a finished request, as printed by the server ("s1 done pp=76394/… tg=96 331.6t/s …"). */
+/** The numbers of a finished request, as printed by the server ("s1 done pp=76394/… tg=96 331.6t/s … ttft=0.5s …"). */
 export function serverDoneStats(
   text: string,
-): { promptTokens: number; generated: number; tps: number } | null {
+): { promptTokens: number; generated: number; tps: number; ttftMs: number | null } | null {
   if (!/s1 done/i.test(text)) return null;
   const match = /\bpp=(\d+)(?:\/\d+c)?\b[^\n]*?\btg=(\d+)\s+([\d.]+)\s*t\/s\b/i.exec(text);
-  return match
-    ? { promptTokens: Number(match[1]), generated: Number(match[2]), tps: Number(match[3]) }
-    : null;
+  if (!match) return null;
+  const ttft = /\bttft=([\d.]+)\s*s\b/i.exec(text);
+  return {
+    promptTokens: Number(match[1]),
+    generated: Number(match[2]),
+    tps: Number(match[3]),
+    ttftMs: ttft ? Math.round(Number(ttft[1]) * 1000) : null,
+  };
 }
 
 export async function freePort(): Promise<number> {

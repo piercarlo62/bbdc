@@ -45,6 +45,7 @@ function Metric({
   sub,
   secondary,
   ratio,
+  available,
 }: {
   label: string;
   icon: string;
@@ -53,6 +54,8 @@ function Metric({
   sub: ReactNode;
   secondary?: ReactNode;
   ratio?: number | null;
+  /** Whether this reading exists at all; the badge says so even when the card has no bar to show. */
+  available: boolean;
 }) {
   const pct = ratio === null || ratio === undefined || !Number.isFinite(ratio) ? null : Math.max(0, Math.min(100, ratio));
   return (
@@ -60,7 +63,7 @@ function Metric({
       <div className="metric-card__label">
         <Icon d={icon} size={18} />
         <span>{label}</span>
-        <span className="metric-card__source">{pct === null ? "Unavailable" : "Measured"}</span>
+        <span className="metric-card__source">{available ? "Measured" : "Unavailable"}</span>
       </div>
       <div className="metric-card__reading">
         <div>
@@ -179,6 +182,7 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
           value={fmt(metrics?.decodeTps ?? null, 1)}
           unit={metrics?.decodeTps !== null && metrics?.decodeTps !== undefined ? "tok/s" : ""}
           sub="Decode"
+          available={metrics?.decodeTps != null}
           secondary={
             <div>
               <div className="metric-card__value">{fmt(metrics?.prefillTps ?? null, 1)}</div>
@@ -193,6 +197,7 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
           unit={gpuUtil === null ? "" : "%"}
           sub={metrics?.gpuName ?? "GPU utilization"}
           ratio={gpuUtil}
+          available={gpuUtil !== null}
         />
         <Metric
           label="VRAM"
@@ -201,6 +206,7 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
           unit={vramTotal ? `/ ${gb(vramTotal)} GB` : "GB"}
           sub="GPU memory"
           ratio={vramRatio}
+          available={vramUsed !== null}
         />
         <Metric
           label="CPU"
@@ -209,9 +215,10 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
           unit={metrics?.cpuLoad !== null && metrics?.cpuLoad !== undefined ? "%" : ""}
           sub="Processor load"
           ratio={metrics?.cpuLoad ?? null}
+          available={metrics?.cpuLoad != null}
         />
-        {view === "detailed" && <Metric label="GPU temp" icon={ICONS.thermometer} value={fmt(metrics?.gpuTemp ?? null)} unit={metrics?.gpuTemp !== null && metrics?.gpuTemp !== undefined ? "°C" : ""} sub={metrics?.gpuName ?? "GPU temperature"} ratio={metrics?.gpuTemp !== null && metrics?.gpuTemp !== undefined ? (metrics.gpuTemp / 90) * 100 : null} />}
-        {view === "detailed" && <Metric label="Power" icon={ICONS.bolt} value={fmt(metrics?.gpuPower ?? null)} unit={metrics?.gpuPower !== null && metrics?.gpuPower !== undefined ? "W" : ""} sub="GPU power draw" ratio={metrics?.gpuPower !== null && metrics?.gpuPower !== undefined ? (metrics.gpuPower / (gpuLimit ?? 150)) * 100 : null} />}
+        {view === "detailed" && <Metric label="GPU temp" icon={ICONS.thermometer} value={fmt(metrics?.gpuTemp ?? null)} unit={metrics?.gpuTemp !== null && metrics?.gpuTemp !== undefined ? "°C" : ""} sub={metrics?.gpuName ?? "GPU temperature"} ratio={metrics?.gpuTemp !== null && metrics?.gpuTemp !== undefined ? (metrics.gpuTemp / 90) * 100 : null} available={metrics?.gpuTemp != null} />}
+        {view === "detailed" && <Metric label="Power" icon={ICONS.bolt} value={fmt(metrics?.gpuPower ?? null)} unit={metrics?.gpuPower !== null && metrics?.gpuPower !== undefined ? "W" : ""} sub="GPU power draw" ratio={metrics?.gpuPower !== null && metrics?.gpuPower !== undefined ? (metrics.gpuPower / (gpuLimit ?? 150)) * 100 : null} available={metrics?.gpuPower != null} />}
         {view === "detailed" && (
           <Metric
             label="PCIe"
@@ -219,6 +226,7 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
             value={fmt(metrics?.pcieRxMbps ?? null, 1)}
             unit={metrics?.pcieRxMbps !== null && metrics?.pcieRxMbps !== undefined ? "MB/s" : ""}
             sub={`receive · transmit ${fmt(metrics?.pcieTxMbps ?? null, 1)} MB/s`}
+            available={metrics?.pcieRxMbps != null}
           />
         )}
         {view === "detailed" && (
@@ -228,6 +236,7 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
             value={fmt(metrics?.diskReadMbps ?? null, 1)}
             unit={metrics?.diskReadMbps !== null && metrics?.diskReadMbps !== undefined ? "MB/s" : ""}
             sub="Read throughput"
+            available={metrics?.diskReadMbps != null}
           />
         )}
         {view === "detailed" && (
@@ -237,6 +246,7 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
             value={fmt(metrics?.gpuClock ?? null)}
             unit={metrics?.gpuClock !== null && metrics?.gpuClock !== undefined ? "MHz" : ""}
             sub="GPU core clock"
+            available={metrics?.gpuClock != null}
           />
         )}
         {view === "detailed" && (
@@ -246,6 +256,7 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
             value={metrics?.energyWh === null || metrics?.energyWh === undefined ? "—" : metrics.energyWh >= 1000 ? fmt(metrics.energyWh / 1000, 2) : fmt(metrics.energyWh, 1)}
             unit={metrics?.energyWh === null || metrics?.energyWh === undefined ? "" : metrics.energyWh >= 1000 ? "kWh" : "Wh"}
             sub="GPU power draw"
+            available={metrics?.energyWh != null}
           />
         )}
       </div>

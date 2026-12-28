@@ -201,6 +201,7 @@ describe("agent loop against a mock Basalt server", () => {
       sessions: new SessionManager(),
       getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
       getModel: () => "mock",
+      getStats: () => ({ promptTokens: 0, generated: 0, tps: null, ttftMs: 500, at: Date.now() }),
       emit: () => {},
       askApproval: async () => "allow",
       save: (c) => store.save(c),
@@ -209,7 +210,8 @@ describe("agent loop against a mock Basalt server", () => {
     await loop.runTurn(chat, "hello");
     const answer = chat.messages.at(-1);
     expect(answer?.role).toBe("assistant");
-    expect(answer?.metrics?.ttftMs).toBe(843);
+    // The server's own TTFT wins over the engine's prompt_ms (which only covers uncached tokens).
+    expect(answer?.metrics?.ttftMs).toBe(500);
     expect(answer?.metrics?.elapsedMs).toBeGreaterThanOrEqual(0);
     expect(answer?.metrics?.elapsedMs).toBeLessThan(Date.now() - started + 50);
     // Only the final answer carries the figures, not the question or the tool traffic.

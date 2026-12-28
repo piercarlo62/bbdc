@@ -5,6 +5,7 @@ import type {
   ApprovalDecision,
   ApprovalRequest,
   Attachment,
+  BasaltStats,
   Chat,
   ChatMessage,
   Deliverable,
@@ -48,6 +49,8 @@ export interface LoopDeps {
   prepareTurn?: () => Promise<void>;
   /** Git checkpoint around a turn when enabled. */
   maybeCheckpoint?: (chat: Chat, label: string) => Promise<void>;
+  /** The server's last finished-request figures, used for the message's TTFT. */
+  getStats?: () => BasaltStats | null;
 }
 
 interface Streamed {
@@ -56,6 +59,7 @@ interface Streamed {
   calls: ToolCall[];
   finish: string | null;
   timings: Record<string, unknown> | null;
+  localTtftMs: number | null;
   deadMarkup: boolean;
 }
 
@@ -253,6 +257,7 @@ export class AgentLoop {
     let lastRefusedKey = "";
     while (true) {
       if (signal.aborted) return;
+      const roundStartedAt = Date.now();
       // Tools stay available for the whole turn; MAX_ROUNDS only bounds how long a runaway may go.
       const allowTools = chat.useTools && chat.mode !== "chat";
       const useTools = allowTools && round < MAX_ROUNDS;
@@ -375,13 +380,18 @@ export class AgentLoop {
         this.deps.save(chat);
         continue;
       }
-      // The final answer carries the turn's timing figures: the engine's time to first token and the
-      // wall-clock time from the sent user message to this answer.
+      // The final answer carries the turn's timing figures. TTFT comes from the server when its done
+      // line has arrived; otherwise from this client's own first-token time (the engine's prompt_ms
+      // only covers uncached tokens, so it reads implausibly small on a reused context).
       const answer = chat.messages[chat.messages.length - 1];
       if (answer.role === "assistant") {
+        const stats = this.deps.getStats?.();
+        const serverTtft = stats && stats.at >= roundStartedAt ? stats.ttftMs : null;
         const promptMs = streamed.timings?.prompt_ms;
+        const enginePromptMs =
+          typeof promptMs === "number" && Number.isFinite(promptMs) ? Math.round(promptMs) : null;
         answer.metrics = {
-          ttftMs: typeof promptMs === "number" && Number.isFinite(promptMs) ? Math.round(promptMs) : null,
+          ttftMs: serverTtft ?? streamed.localTtftMs ?? enginePromptMs,
           elapsedMs: Math.max(0, Date.now() - turnStartedAt),
         };
         this.deps.save(chat);
@@ -408,8 +418,12 @@ export class AgentLoop {
 
   private async consume(res: Response, chat: Chat, signal: AbortSignal): Promise<Streamed> {
     const assembler = new SseAssembler();
+    const startedAt = Date.now();
+    // Time to the first token as this client sees it: a fallback when the server's own figure for
+    // the request has not arrived yet (and the engine's prompt_ms only covers uncached tokens).
+    let localTtftMs: number | null = null;
     if (!res.body) {
-      return { content: "", reasoning: "", calls: [], finish: null, timings: null, deadMarkup: false };
+      return { content: "", reasoning: "", calls: [], finish: null, timings: null, localTtftMs, deadMarkup: false };
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -432,10 +446,15 @@ export class AgentLoop {
       const parsed = parseSseBuffer(buffer);
       buffer = parsed.rest;
       for (const chunk of parsed.chunks) {
-        for (const event of assembler.push(chunk)) emit(chatId, event);
+        for (const event of assembler.push(chunk)) {
+          if (localTtftMs === null && (event.kind === "delta" || event.kind === "reasoning")) {
+            localTtftMs = Date.now() - startedAt;
+          }
+          emit(chatId, event);
+        }
       }
     }
-    return assembler.result();
+    return { ...assembler.result(), localTtftMs };
   }
 
   private async executeCall(
