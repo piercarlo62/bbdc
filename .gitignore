@@ -11,6 +11,9 @@ app/desktop/gen/
 Logs/
 *.session-log.json
 
+# Agent workspaces created next to the repository
+Next/
+
 # Workspace clutter from local testing
 coding/
 make_test_pdf.py
