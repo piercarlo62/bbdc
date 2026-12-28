@@ -174,6 +174,12 @@ function ToolSummary({ cards }: { cards: Record<string, ToolCard> }) {
   );
 }
 
+/** A timing figure: milliseconds under a second, seconds after that. */
+function metricSeconds(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
+}
+
 function relTime(ts: number): string {
   const diff = Date.now() - ts;
   if (diff < 60_000) return "just now";
@@ -315,6 +321,18 @@ function MessageView({ chat, streaming, actions }: { chat: Chat; streaming: bool
               <time dateTime={new Date(message.ts).toISOString()} title={new Date(message.ts).toLocaleString()}>
                 {relTime(message.ts)}
               </time>
+            )}
+            {message.metrics && (
+              <span className="msg-metrics">
+                {message.metrics.ttftMs != null && (
+                  <span title="time to first token (reported by the server)">
+                    TTFT {metricSeconds(message.metrics.ttftMs)}
+                  </span>
+                )}
+                <span title="total elapsed time, from sending the message to this answer">
+                  TET {metricSeconds(message.metrics.elapsedMs)}
+                </span>
+              </span>
             )}
           </div>
         )}

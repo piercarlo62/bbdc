@@ -68,6 +68,20 @@ describe("SSE tool-call assembly", () => {
     expect(events.length).toBeGreaterThan(0);
   });
 
+  it("keeps the engine timings of the finish chunk, split across reads", () => {
+    const raw =
+      chunk({ content: "done" }) +
+      `data: ${JSON.stringify({
+        id: "1",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 },
+        timings: { prompt_ms: 842.6, predicted_ms: 510.2, predicted_per_second: 5.9 },
+      })}\n\n`;
+    const assembler = new SseAssembler();
+    feed(raw, assembler, 13);
+    expect(assembler.result().timings?.prompt_ms).toBe(842.6);
+  });
+
   it("ignores non-JSON and DONE events", () => {
     const { chunks } = parseSseBuffer("data: not json\n\ndata: [DONE]\n\ndata: {\"a\":1}\n\n");
     expect(chunks).toEqual([{ a: 1 }]);

@@ -1,6 +1,6 @@
 {
   "name": "bbdc-desktop",
-  "version": "0.1.4",
+  "version": "0.1.7",
   "private": true,
   "description": "Tauri shell for BBDC (Better Basalt Desktop Client)",
   "scripts": {

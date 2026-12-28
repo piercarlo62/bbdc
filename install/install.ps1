@@ -144,10 +144,41 @@ function Find-BasaltRoot {
     } -Descending | Select-Object -First 1)
 }
 
+# Basalt refuses to load when its Python environment does not match its uv.lock (a missing or stale
+# .venv makes it fall back to the system Python). Build or repair it here, so installing or updating
+# is self-contained and nobody has to run uv by hand.
+function Sync-BasaltEnvironment {
+  param([string]$Root)
+  $python = Join-Path $Root ".venv\Scripts\python.exe"
+  $lock = Join-Path $Root "uv.lock"
+  $marker = Join-Path $Root ".venv\pyvenv.cfg"
+  $current = $false
+  if ((Test-Path $python) -and (Test-Path $lock) -and (Test-Path $marker)) {
+    if ((Get-Item $marker).LastWriteTime -ge (Get-Item $lock).LastWriteTime) { $current = $true }
+  }
+  if ($current) {
+    Write-Ok "Basalt Python environment is up to date"
+    return
+  }
+  $uv = Get-Command uv -ErrorAction SilentlyContinue
+  if (-not $uv) { throw "uv is required to prepare Basalt's Python environment but was not found." }
+  Write-Step "Preparing Basalt's Python environment (uv sync)"
+  Push-Location $Root
+  try {
+    & uv sync --frozen 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "uv sync failed in $Root" }
+  } finally {
+    Pop-Location
+  }
+  if (-not (Test-Path $python)) { throw "uv sync finished but $python was not created." }
+  Write-Ok "Basalt Python environment ready"
+}
+
 function Install-Basalt {
   $existing = Find-BasaltRoot $BasaltDir
   if ($existing -and -not $Update) {
     Write-Step "Using the Basalt install at $existing"
+    Sync-BasaltEnvironment $existing
     return $existing
   }
   $release = Get-LatestRelease "jesdga95/basalt"
@@ -167,6 +198,7 @@ function Install-Basalt {
   Remove-Item $archive -Force -ErrorAction SilentlyContinue
   $root = Find-BasaltRoot $target
   if (-not $root) { throw "Basalt was downloaded but bin\basalt.exe was not found under $target" }
+  Sync-BasaltEnvironment $root
   Write-Ok "Basalt $($release.tag_name) at $root"
   return $root
 }

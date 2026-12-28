@@ -113,6 +113,110 @@ describe("agent loop against a mock Basalt server", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
+  it("never sends an effort Basalt would reject, such as a stored default", async () => {
+    const requests: any[] = [];
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.url === "/apply-template") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ prompt: "" }));
+          return;
+        }
+        if (req.url === "/tokenize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ tokens: [] }));
+          return;
+        }
+        requests.push(JSON.parse(raw || "{}"));
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(chunkText("ok"));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-effort-"));
+    const store = new ChatStore(fs.mkdtempSync(path.join(os.tmpdir(), "mcv-chats-")));
+    const chat = store.create({ workspace, mode: "manual" });
+    const config: McvConfig = {
+      ...defaultConfig(),
+      workspaceRoot: workspace,
+      models: [{ alias: "mock", model: "mock", gpu: "", kv: "", maxContext: 0, vision: "", effort: "default" }],
+    };
+    const loop = new AgentLoop({
+      config,
+      logger,
+      registry: createToolRegistry(config, logger),
+      sessions: new SessionManager(),
+      getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
+      getModel: () => "mock",
+      emit: () => {},
+      askApproval: async () => "allow",
+      save: (c) => store.save(c),
+    });
+    await loop.runTurn(chat, "hello");
+    expect(requests).toHaveLength(1);
+    expect(requests[0].reasoning_effort ?? null).toBeNull();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it("attaches the server's TTFT and the turn's elapsed time to the final answer", async () => {
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.url === "/apply-template") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ prompt: "" }));
+          return;
+        }
+        if (req.url === "/tokenize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ tokens: [] }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(
+          `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "Hi." }, finish_reason: null }] })}\n\n` +
+            `data: ${JSON.stringify({
+              choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+              timings: { prompt_ms: 842.6, predicted_ms: 120.0 },
+            })}\n\n` +
+            "data: [DONE]\n\n",
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-metrics-"));
+    const store = new ChatStore(fs.mkdtempSync(path.join(os.tmpdir(), "mcv-chats-")));
+    const chat = store.create({ workspace, mode: "manual" });
+    const loop = new AgentLoop({
+      config: { ...defaultConfig(), workspaceRoot: workspace },
+      logger,
+      registry: createToolRegistry(),
+      sessions: new SessionManager(),
+      getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
+      getModel: () => "mock",
+      emit: () => {},
+      askApproval: async () => "allow",
+      save: (c) => store.save(c),
+    });
+    const started = Date.now();
+    await loop.runTurn(chat, "hello");
+    const answer = chat.messages.at(-1);
+    expect(answer?.role).toBe("assistant");
+    expect(answer?.metrics?.ttftMs).toBe(843);
+    expect(answer?.metrics?.elapsedMs).toBeGreaterThanOrEqual(0);
+    expect(answer?.metrics?.elapsedMs).toBeLessThan(Date.now() - started + 50);
+    // Only the final answer carries the figures, not the question or the tool traffic.
+    expect(chat.messages[0].metrics).toBeUndefined();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
   it("accepts a new turn after the previous one was stopped", async () => {
     const server = http.createServer((req, res) => {
       let raw = "";

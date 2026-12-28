@@ -6,6 +6,8 @@ import pkg from "../package.json";
 import type { UpdateCheck, UpdateComponent } from "./types.js";
 import { ensureDir } from "./paths.js";
 import { runProcess } from "./agent/tools/process.js";
+import { ensureBasaltEnvironment } from "./basalt/environment.js";
+import type { Logger } from "./logger.js";
 
 /** The app reports its own version; releases keep host/package.json in step with the bundle. */
 export const MCV_VERSION: string = pkg.version;
@@ -204,6 +206,7 @@ export async function updateBasalt(
   currentRoot: string,
   version?: string,
   onProgress?: (received: number, total: number) => void,
+  logger?: Logger,
 ): Promise<{ ok: boolean; version?: string; path?: string; error?: string }> {
   try {
     const release = version ? await ghReleaseTag(BASALT_REPO, version) : await ghLatest(BASALT_REPO);
@@ -219,15 +222,11 @@ export async function updateBasalt(
     await runProcess("tar", ["-xf", archive, "-C", dir], { timeoutMs: 300_000 });
     fs.rmSync(archive, { force: true });
     const root = findBasaltRoot(dir);
-    // a new release ships its Python source; its environment has to be built (uv sync)
-    const sync = await runProcess("uv", ["sync"], { cwd: root, timeoutMs: 600_000 });
-    if (sync.code !== 0) {
-      return {
-        ok: false,
-        version: release.version,
-        path: root,
-        error: `uv sync failed: ${sync.stderr.trim().slice(-300) || `exit ${sync.code}`}`,
-      };
+    // A new release ships its own Python source and lockfile; its environment is built here, so the
+    // install is complete before basaltRoot moves to it.
+    const environment = await ensureBasaltEnvironment(root, logger);
+    if (!environment.ok) {
+      return { ok: false, version: release.version, path: root, error: environment.error };
     }
     return { ok: true, version: release.version, path: root };
   } catch (e) {

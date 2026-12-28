@@ -5,6 +5,8 @@ export interface Assembled {
   reasoning: string;
   calls: ToolCall[];
   finish: string | null;
+  /** The engine's own timing figures, sent on the finish chunk (`timings.prompt_ms` is its time to first token). */
+  timings: Record<string, unknown> | null;
   /** The answer carried tool-call markup Basalt could not parse (a dead tail). */
   deadMarkup: boolean;
 }
@@ -15,10 +17,16 @@ export class SseAssembler {
   private content = "";
   private reasoning = "";
   private finish: string | null = null;
+  private timings: Record<string, unknown> | null = null;
 
   push(chunk: unknown): AgentEvent[] {
     const events: AgentEvent[] = [];
-    const choice = (chunk as { choices?: Array<Record<string, unknown>> } | null)?.choices?.[0];
+    const whole = (chunk ?? {}) as Record<string, unknown>;
+    // The finish chunk carries the engine's timings beside an empty delta.
+    if (whole.timings && typeof whole.timings === "object") {
+      this.timings = whole.timings as Record<string, unknown>;
+    }
+    const choice = (whole.choices as Array<Record<string, unknown>> | undefined)?.[0];
     if (!choice) return events;
     const delta = (choice.delta ?? {}) as Record<string, unknown>;
 
@@ -61,7 +69,14 @@ export class SseAssembler {
       .sort((a, b) => a[0] - b[0])
       .map(([, call]) => ({ id: call.id, name: call.name, arguments: call.args }));
     const deadMarkup = /<tool_call>|<function=|<parameter=/.test(this.content);
-    return { content: this.content, reasoning: this.reasoning, calls, finish: this.finish, deadMarkup };
+    return {
+      content: this.content,
+      reasoning: this.reasoning,
+      calls,
+      finish: this.finish,
+      timings: this.timings,
+      deadMarkup,
+    };
   }
 }
 

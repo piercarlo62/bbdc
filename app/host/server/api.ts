@@ -383,12 +383,17 @@ export class ApiServer {
         case "basalt.install": {
           const version = msg.type === "basalt.install" && msg.version ? String(msg.version) : undefined;
           const started = Date.now();
-          const result = await updateBasalt(this.opts.config.basaltRoot, version, (received, total) => {
-            const elapsed = Math.max(0.5, (Date.now() - started) / 1000);
-            const rate = received / elapsed;
-            const etaSeconds = total > 0 ? Math.max(0, Math.round((total - received) / Math.max(1, rate))) : null;
-            this.broadcast({ type: "basalt.progress", received, total, etaSeconds });
-          });
+          const result = await updateBasalt(
+            this.opts.config.basaltRoot,
+            version,
+            (received, total) => {
+              const elapsed = Math.max(0.5, (Date.now() - started) / 1000);
+              const rate = received / elapsed;
+              const etaSeconds = total > 0 ? Math.max(0, Math.round((total - received) / Math.max(1, rate))) : null;
+              this.broadcast({ type: "basalt.progress", received, total, etaSeconds });
+            },
+            this.opts.logger,
+          );
           if (result.ok && result.path) {
             this.opts.reloadConfig({ ...this.opts.config, basaltRoot: result.path });
             this.opts.logger.info(`basalt ${result.version} installed at ${result.path}`);

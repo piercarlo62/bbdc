@@ -5,6 +5,7 @@ import type { McvConfig, BasaltState } from "../types.js";
 import { basaltBinary } from "../config.js";
 import { writeBasaltConfig } from "./configWriter.js";
 import { BasaltClient, sanitizeApiKey } from "./client.js";
+import { ensureBasaltEnvironment } from "./environment.js";
 import type { Logger } from "../logger.js";
 
 type Listener = (state: BasaltState) => void;
@@ -155,6 +156,14 @@ export class BasaltLifecycle {
     }
     this.logger.info(`Wrote ${written.path} (port ${port})`);
     this.patch({ running: false, loaded: false, loading: false, stats: null, model: null, port, pid: null, lastError: null });
+
+    // Basalt refuses to load when its Python environment does not match its lockfile; repair it here
+    // so an install or update is self-contained and the user never has to run uv by hand.
+    const environment = await ensureBasaltEnvironment(this.config.basaltRoot, this.logger);
+    if (!environment.ok) {
+      this.patch({ lastError: environment.error });
+      return { ok: false, error: environment.error };
+    }
 
     const apiKey = sanitizeApiKey(this.config.server.apiKey);
     const args = ["serve", "--config", written.path, "--api-key", apiKey];

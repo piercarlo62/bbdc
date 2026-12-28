@@ -26,6 +26,14 @@ import { maybeCompact } from "./compaction.js";
 
 export const MAX_ROUNDS = 100;
 
+const REASONING_EFFORTS = new Set(["none", "low", "medium", "high", "max"]);
+
+/** A reasoning effort Basalt accepts; null/undefined leaves the server's own default in place. */
+function effortOf(value: string | undefined): string | undefined {
+  const normalized = value?.trim().toLowerCase();
+  return normalized && REASONING_EFFORTS.has(normalized) ? normalized : undefined;
+}
+
 export interface LoopDeps {
   config: McvConfig;
   logger: Logger;
@@ -47,6 +55,7 @@ interface Streamed {
   reasoning: string;
   calls: ToolCall[];
   finish: string | null;
+  timings: Record<string, unknown> | null;
   deadMarkup: boolean;
 }
 
@@ -118,6 +127,8 @@ export class AgentLoop {
       this.deps.emit(chat.id, { kind: "error", message: "Basalt is not running" });
       return;
     }
+    // Total elapsed time is measured from the moment the message was sent, before any preparation.
+    const turnStartedAt = Date.now();
     session.busy = true;
     session.abort = new AbortController();
     const signal = session.abort.signal;
@@ -143,7 +154,7 @@ export class AgentLoop {
       }
       tracker.snapshot();
       try {
-        await this.runLoop(chat, client, signal, tracker);
+        await this.runLoop(chat, client, signal, tracker, turnStartedAt);
       } catch (e) {
         if (!signal.aborted) {
           const message = e instanceof Error ? e.message : String(e);
@@ -230,7 +241,13 @@ export class AgentLoop {
     return { role: message.role, content: message.content };
   }
 
-  private async runLoop(chat: Chat, client: BasaltClient, signal: AbortSignal, tracker: WorkspaceTracker): Promise<void> {
+  private async runLoop(
+    chat: Chat,
+    client: BasaltClient,
+    signal: AbortSignal,
+    tracker: WorkspaceTracker,
+    turnStartedAt: number,
+  ): Promise<void> {
     let round = 0;
     let correctedMarkup = false;
     let lastRefusedKey = "";
@@ -256,11 +273,11 @@ export class AgentLoop {
         this.deps.config.models[0];
       const thinking = chat.thinking ?? "default";
       const enableThinking = thinking !== "none";
+      // Basalt takes only these tiers: anything else (a stored "default", a typo) is a 400. An unset
+      // effort lets the server use its own default.
       let reasoningEffort: string | undefined;
-      if (thinking !== "none" && thinking !== "default") reasoningEffort = thinking;
-      else if (thinking === "default" && modelConfig?.effort && modelConfig.effort !== "none") {
-        reasoningEffort = modelConfig.effort;
-      }
+      if (thinking !== "none" && thinking !== "default") reasoningEffort = effortOf(thinking);
+      else if (thinking === "default") reasoningEffort = effortOf(modelConfig?.effort);
       const res = await client.chatCompletion({
         model: modelName,
         messages: this.buildMessages(chat),
@@ -358,6 +375,17 @@ export class AgentLoop {
         this.deps.save(chat);
         continue;
       }
+      // The final answer carries the turn's timing figures: the engine's time to first token and the
+      // wall-clock time from the sent user message to this answer.
+      const answer = chat.messages[chat.messages.length - 1];
+      if (answer.role === "assistant") {
+        const promptMs = streamed.timings?.prompt_ms;
+        answer.metrics = {
+          ttftMs: typeof promptMs === "number" && Number.isFinite(promptMs) ? Math.round(promptMs) : null,
+          elapsedMs: Math.max(0, Date.now() - turnStartedAt),
+        };
+        this.deps.save(chat);
+      }
       // Files a script wrote are swept before "done" so the client's refresh sees them.
       this.sweepDeliverables(chat, tracker);
       this.deps.emit(chat.id, { kind: "done", finish: streamed.finish ?? "stop", rounds: round });
@@ -380,7 +408,9 @@ export class AgentLoop {
 
   private async consume(res: Response, chat: Chat, signal: AbortSignal): Promise<Streamed> {
     const assembler = new SseAssembler();
-    if (!res.body) return { content: "", reasoning: "", calls: [], finish: null, deadMarkup: false };
+    if (!res.body) {
+      return { content: "", reasoning: "", calls: [], finish: null, timings: null, deadMarkup: false };
+    }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";

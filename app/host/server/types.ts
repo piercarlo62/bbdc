@@ -245,6 +245,12 @@ export interface ChatResponseSettings {
   maxTokens?: number;
 }
 
+/** The timing figures of a turn's final answer: TTFT reported by the server, and the wall-clock time from the sent user message to that answer. */
+export interface MessageMetrics {
+  ttftMs: number | null;
+  elapsedMs: number;
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
@@ -253,6 +259,7 @@ export interface ChatMessage {
   toolCallId?: string;
   attachments?: Attachment[];
   deliverables?: Deliverable[];
+  metrics?: MessageMetrics;
   ts?: number;
 }
 
