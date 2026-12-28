@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Usage question / discussion
+    url: https://github.com/piercarlo62/bbdc/discussions
+    about: For questions about using BBDC rather than a defect in it.
