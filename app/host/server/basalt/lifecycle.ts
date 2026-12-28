@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import type { McvConfig, BasaltState } from "../types.js";
@@ -46,6 +47,36 @@ export function serverDoneStats(
     tps: Number(match[3]),
     ttftMs: ttft ? Math.round(Number(ttft[1]) * 1000) : null,
   };
+}
+
+/** True when something accepts TCP connections on the port. */
+export function portListening(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (!port) return resolve(false);
+    const socket = net.connect({ host, port });
+    const done = (open: boolean) => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.setTimeout(1500, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+/** True when a healthy Basalt answers on the port (a second window or an orphaned server). */
+export function basaltOnPort(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const request = http.get({ host, port, path: "/health", timeout: 2000 }, (response) => {
+      response.resume();
+      resolve(response.statusCode === 200);
+    });
+    request.once("timeout", () => {
+      request.destroy();
+      resolve(false);
+    });
+    request.once("error", () => resolve(false));
+  });
 }
 
 export async function freePort(): Promise<number> {
@@ -152,7 +183,32 @@ export class BasaltLifecycle {
       this.patch({ lastError: error });
       return { ok: false, error };
     }
-    const port = options.port ?? this.config.server.port ?? 0;
+    const host = this.config.server.host || "127.0.0.1";
+    let port = options.port ?? this.config.server.port ?? 0;
+
+    // A healthy Basalt already on the configured port (a second window, or a server orphaned by an
+    // earlier app) is adopted rather than fought over; anything else on it means moving aside. Without
+    // this the spawn loop kept dying on "port in use" while the sidebar flickered load/unload.
+    if (!options.port && port > 0 && (await portListening(host, port))) {
+      // Give a server that is still booting a moment to answer before calling the port foreign.
+      let healthy = await basaltOnPort(host, port);
+      for (let attempt = 0; !healthy && attempt < 8; attempt += 1) {
+        await sleep(1000);
+        healthy = await basaltOnPort(host, port);
+      }
+      if (healthy) {
+        this.logger.info(`a Basalt server is already listening on ${host}:${port}; using it`);
+        return this.adoptServer(host, port, options);
+      }
+      const taken = port;
+      port = await freePort();
+      this.logger.warn(`port ${taken} is used by another program; switching to ${port}`);
+    }
+
+    // Keep the chosen port for later starts, including when this attempt replaced a taken one.
+    if (port !== this.config.server.port) {
+      this.config = { ...this.config, server: { ...this.config.server, port } };
+    }
 
     const written = writeBasaltConfig({ ...this.config, server: { ...this.config.server, port } });
     if (written.error) {
@@ -221,31 +277,56 @@ export class BasaltLifecycle {
     }
     this.startPoll();
     this.patch({ running: true });
-
-    if (options.load !== false) {
-      const selected = this.config.models.filter((m) => m.selected !== false);
-      const targets = selected.length > 0 ? selected : this.config.models.slice(0, 1);
-      if (targets.length) this.patch({ loading: true });
-      for (const model of targets) {
-        const alias = model.alias || model.model;
-        const loaded = await this.load(alias, options.timeoutMs ?? 600_000);
-        if (!loaded.ok && this.serverLoading) {
-          this.logger.info(`load ${alias}: the server is still reading the weights`);
-        } else if (!loaded.ok) {
-          this.logger.warn(`load ${alias} failed: ${loaded.error ?? "unknown"}`);
-        }
-      }
-      this.patch({ loading: false });
-    }
+    await this.loadSelectedModels(options);
     return { ok: true };
   }
 
-  private async waitForHealth(timeoutMs: number): Promise<{ ok: boolean; error?: string }> {
+  /** A healthy server was already there: use it instead of spawning a second one. */
+  private async adoptServer(
+    host: string,
+    port: number,
+    options: StartOptions,
+  ): Promise<{ ok: boolean; error?: string }> {
+    this.client = new BasaltClient(`http://${host}:${port}`, sanitizeApiKey(this.config.server.apiKey), this.logger);
+    this.patch({ running: true, pid: null, port, lastError: null });
+    const up = await this.waitForHealth(options.timeoutMs ?? 60_000, true);
+    if (!up.ok) {
+      this.client = null;
+      this.patch({ running: false, lastError: up.error });
+      return { ok: false, error: up.error };
+    }
+    this.startPoll();
+    await this.loadSelectedModels(options);
+    return { ok: true };
+  }
+
+  private async loadSelectedModels(options: StartOptions): Promise<void> {
+    if (options.load === false) return;
+    const selected = this.config.models.filter((m) => m.selected !== false);
+    const targets = selected.length > 0 ? selected : this.config.models.slice(0, 1);
+    if (targets.length) this.patch({ loading: true });
+    for (const model of targets) {
+      const alias = model.alias || model.model;
+      const loaded = await this.load(alias, options.timeoutMs ?? 600_000);
+      if (!loaded.ok && this.serverLoading) {
+        this.logger.info(`load ${alias}: the server is still reading the weights`);
+      } else if (!loaded.ok) {
+        this.logger.warn(`load ${alias} failed: ${loaded.error ?? "unknown"}`);
+      }
+    }
+    this.patch({ loading: false });
+  }
+
+  private async waitForHealth(timeoutMs: number, adopted = false): Promise<{ ok: boolean; error?: string }> {
     const deadline = Date.now() + timeoutMs;
     let last = "";
     while (Date.now() < deadline) {
-      if (!this.child || this.child.exitCode !== null) {
+      // An adopted server has no child of ours to watch; only a spawned one can die on us.
+      if (!adopted && (!this.child || this.child.exitCode !== null)) {
         return { ok: false, error: last || "basalt exited before it became ready" };
+      }
+      if (adopted && !this.client) {
+        return { ok: false, error: "adopted server is gone" };
       }
       const base = this.baseUrl();
       if (!base) return { ok: false, error: "no server port" };
@@ -326,6 +407,13 @@ export class BasaltLifecycle {
       return { ok: true };
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
+      // A shared (adopted) server may be answering someone else's request already; that is not a
+      // failed load, and retrying only adds noise while the sidebar flickers.
+      if (/model_busy/i.test(error)) {
+        this.logger.info("a request is already running on the shared Basalt server; leaving it as it is");
+        this.patch({ loading: false });
+        return { ok: true };
+      }
       if (this.serverLoading) {
         // The weights are still being read; the failed call does not mean the load failed.
         this.logger.warn(`load ${model ?? ""} was interrupted while the server is still reading weights`);

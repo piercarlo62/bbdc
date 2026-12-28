@@ -1,5 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { serverDoneStats, serverLineLoading } from "../server/basalt/lifecycle.js";
+import net from "node:net";
+import {
+  basaltOnPort,
+  freePort,
+  portListening,
+  serverDoneStats,
+  serverLineLoading,
+} from "../server/basalt/lifecycle.js";
+
+describe("port checks", () => {
+  it("tells a listening port from a free one, and a plain socket from Basalt", { timeout: 15_000 }, async () => {
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    expect(await portListening("127.0.0.1", port)).toBe(true);
+    expect(await basaltOnPort("127.0.0.1", port)).toBe(false);
+    server.close();
+    // A port the OS just handed out is not listening yet.
+    expect(await portListening("127.0.0.1", await freePort())).toBe(false);
+    expect(await freePort()).toBeGreaterThan(0);
+  });
+});
 
 describe("Basalt server loading lines", () => {
   it("sees the start of a weight load", () => {
