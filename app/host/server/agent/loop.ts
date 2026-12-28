@@ -10,6 +10,7 @@ import type {
   ChatMessage,
   Deliverable,
   McvConfig,
+  Skill,
   ToolCall,
   ToolResult,
 } from "../types.js";
@@ -81,7 +82,12 @@ function toFileUrl(file: string): string {
   return "file:///" + normalized;
 }
 
-export function systemPrompt(chat: Chat, config: McvConfig, tools?: string[]): string {
+export function systemPrompt(
+  chat: Chat,
+  config: McvConfig,
+  tools?: string[],
+  text?: string,
+): string {
   const blocked = (config.blockedFolders ?? []).join(", ") || "none";
   return [
     "You are MCV, a local agentic assistant talking to the Basalt inference server.",
@@ -93,20 +99,54 @@ export function systemPrompt(chat: Chat, config: McvConfig, tools?: string[]): s
     tools?.length
       ? `Available tools: ${tools.join(", ")}. Call them with the function-calling interface — never write a tool call as text.`
       : "No extra tools are connected right now.",
-    skillLine(config),
+    skillLine(config, chat, text),
     "Use the tools to inspect and change the workspace. Keep answers concise and factual.",
   ].join("\n");
 }
 
-/** The saved skills, when the Skills switch is on: the model picks one that fits. */
-function skillLine(config: McvConfig): string {
+const SKILL_BODY_LIMIT = 16_000;
+
+function samePath(left: string, right: string): boolean {
+  const norm = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return norm(left) === norm(right);
+}
+
+/** A skill's own instructions, for the message being answered. Its trigger phrase has to appear. */
+export function skillsForMessage(config: McvConfig, chat: Chat, text: string): Skill[] {
+  if ((config.toolGroupsOff ?? []).includes("skills")) return [];
+  const needle = text.toLowerCase();
+  return listSkills().filter((skill) => {
+    if (skill.enabled === false || !skill.body.trim()) return false;
+    if (skill.onlyIn && !samePath(skill.onlyIn, chat.workspace)) return false;
+    const triggers = (skill.triggers ?? []).map((trigger) => trigger.trim().toLowerCase()).filter(Boolean);
+    return triggers.some((trigger) => needle.includes(trigger));
+  });
+}
+
+/**
+ * The skill part of the system prompt. Matched skills arrive here in full, because the model cannot
+ * read them itself: they live in BBDC's data folder, not in the workspace.
+ */
+function skillLine(config: McvConfig, chat: Chat, text = ""): string {
   if ((config.toolGroupsOff ?? []).includes("skills")) return "";
-  const skills = listSkills()
-    .filter((skill) => skill.enabled !== false && skill.description)
-    .slice(0, 20);
-  if (!skills.length) return "";
-  const list = skills.map((skill) => `${skill.name} — ${skill.description}`).join("; ");
-  return `Saved skills (use the instructions of one when it fits the task): ${list}.`;
+  const available = listSkills().filter((skill) => skill.enabled !== false && skill.body.trim());
+  if (!available.length) return "";
+  const matched = skillsForMessage(config, chat, text);
+  const lines: string[] = [];
+  if (matched.length) {
+    lines.push(
+      "Saved skill instructions for this message — follow them exactly. They are already provided here; do not look for a skill file.",
+    );
+    for (const skill of matched) {
+      lines.push(`# Skill: ${skill.name}`, skill.body.slice(0, SKILL_BODY_LIMIT), "");
+    }
+  }
+  const rest = available.filter((skill) => !matched.includes(skill)).slice(0, 20);
+  if (rest.length) {
+    const list = rest.map((skill) => `${skill.name} — ${skill.description}`).join("; ");
+    lines.push(`Other saved skills (their instructions are added when their trigger phrase appears): ${list}.`);
+  }
+  return lines.join("\n");
 }
 
 export class AgentLoop {
@@ -158,7 +198,7 @@ export class AgentLoop {
       }
       tracker.snapshot();
       try {
-        await this.runLoop(chat, client, signal, tracker, turnStartedAt);
+        await this.runLoop(chat, client, signal, tracker, turnStartedAt, text);
       } catch (e) {
         if (!signal.aborted) {
           const message = e instanceof Error ? e.message : String(e);
@@ -189,9 +229,11 @@ export class AgentLoop {
     session?.abort?.abort();
   }
 
-  private buildMessages(chat: Chat): unknown[] {
+  private buildMessages(chat: Chat, text: string): unknown[] {
     const tools = this.deps.registry.list().map((tool) => tool.name);
-    const messages: unknown[] = [{ role: "system", content: systemPrompt(chat, this.deps.config, tools) }];
+    const messages: unknown[] = [
+      { role: "system", content: systemPrompt(chat, this.deps.config, tools, text) },
+    ];
     for (const message of chat.messages) messages.push(this.toApiMessage(message));
     return messages;
   }
@@ -251,6 +293,7 @@ export class AgentLoop {
     signal: AbortSignal,
     tracker: WorkspaceTracker,
     turnStartedAt: number,
+    text: string,
   ): Promise<void> {
     let round = 0;
     let correctedMarkup = false;
@@ -285,7 +328,7 @@ export class AgentLoop {
       else if (thinking === "default") reasoningEffort = effortOf(modelConfig?.effort);
       const res = await client.chatCompletion({
         model: modelName,
-        messages: this.buildMessages(chat),
+        messages: this.buildMessages(chat, text),
         tools: useTools ? this.deps.registry.schemas() : undefined,
         stream: true,
         session_id: chat.sessionId,
