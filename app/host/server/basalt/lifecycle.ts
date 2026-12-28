@@ -50,6 +50,9 @@ export function serverDoneStats(
   };
 }
 
+/** Health checks that may fail in a row before the log says so (a busy server misses a few). */
+const HEALTH_FAILS_BEFORE_WARNING = 3;
+
 /** True when something accepts TCP connections on the port. */
 export function portListening(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -152,6 +155,8 @@ export class BasaltLifecycle {
   private serverLoading = false;
   /** One load at a time: a second request joins the first instead of racing the server. */
   private loadInFlight: Promise<{ ok: boolean; error?: string }> | null = null;
+  /** Missed health checks in a row, so one slow answer is not announced as a dead server. */
+  private healthFailures = 0;
   /** Bounded recovery when the server dies on its own (a crash, not a requested stop). */
   private crashRestarts = 0;
 
@@ -389,6 +394,9 @@ export class BasaltLifecycle {
     try {
       const health = (await this.client.health()) as Record<string, unknown>;
       const loaded = health.loaded === true;
+      const wasFailing = this.healthFailures >= HEALTH_FAILS_BEFORE_WARNING;
+      this.healthFailures = 0;
+      if (wasFailing) this.logger.info("the Basalt server answers again");
       this.patch({
         health,
         loaded,
@@ -396,7 +404,14 @@ export class BasaltLifecycle {
         model: (health.model as string) ?? this.state.model,
       });
     } catch (e) {
-      this.logger.warn(`health refresh failed: ${e instanceof Error ? e.message : String(e)}`);
+      // One slow answer is not a dead server; only say so once the failures pile up, and stay quiet
+      // while the server keeps missing the deadline.
+      this.healthFailures += 1;
+      if (this.healthFailures === HEALTH_FAILS_BEFORE_WARNING) {
+        this.logger.warn(
+          `the Basalt server has not answered ${HEALTH_FAILS_BEFORE_WARNING} health checks in a row: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
     }
     return this.state;
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import net from "node:net";
 import {
+  BasaltLifecycle,
   basaltOnPort,
   freePort,
   netstatListenerPid,
@@ -8,6 +9,44 @@ import {
   serverDoneStats,
   serverLineLoading,
 } from "../server/basalt/lifecycle.js";
+import { defaultConfig } from "../server/config.js";
+import type { Logger } from "../server/logger.js";
+
+describe("health polling noise", () => {
+  it("waits for three misses before warning, and says when the server answers again", async () => {
+    const lines: { level: "info" | "warn"; text: string }[] = [];
+    const logger = {
+      info: (text: string) => lines.push({ level: "info", text }),
+      warn: (text: string) => lines.push({ level: "warn", text }),
+      error() {},
+      raw() {},
+      tail() {
+        return [];
+      },
+      subscribe() {
+        return () => {};
+      },
+    } as unknown as Logger;
+    const life = new BasaltLifecycle(defaultConfig(), logger);
+    const hidden = life as unknown as { client: unknown; state: unknown };
+    hidden.state = { running: true };
+    let failing = true;
+    hidden.client = {
+      health: async () => {
+        if (failing) throw new Error("This operation was aborted");
+        return { loaded: true, model: "mock" };
+      },
+    };
+    await life.refresh();
+    await life.refresh();
+    expect(lines.filter((line) => line.level === "warn")).toHaveLength(0);
+    await life.refresh();
+    expect(lines.filter((line) => line.level === "warn")).toHaveLength(1);
+    failing = false;
+    await life.refresh();
+    expect(lines.some((line) => line.level === "info" && line.text.includes("answers again"))).toBe(true);
+  });
+});
 
 describe("port checks", () => {
   it("reads the owning PID out of a netstat line", () => {

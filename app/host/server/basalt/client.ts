@@ -152,7 +152,8 @@ export class BasaltClient {
   }
 
   health(): Promise<Record<string, unknown>> {
-    return this.getJSON("/health", 5000);
+    // A busy server under memory pressure can stall for seconds; give it room before calling it down.
+    return this.getJSON("/health", 15_000);
   }
 
   models(): Promise<unknown> {
