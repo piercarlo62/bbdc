@@ -399,6 +399,19 @@ export interface MonitorMetrics {
   cacheBytes: number | null;
   prefixHitTokens: number | null;
   prefixQueryTokens: number | null;
+  /** The engine's finished requests, newest first. */
+  recentRequests: RecentRequest[];
+}
+
+/** One finished request from the server's history. */
+export interface RecentRequest {
+  id: string | null;
+  time: number | null;
+  finish: string | null;
+  promptTokens: number | null;
+  outputTokens: number | null;
+  tokPerS: number | null;
+  durationS: number | null;
 }
 
 export interface MonitorSnapshot {

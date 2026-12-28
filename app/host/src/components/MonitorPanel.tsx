@@ -17,6 +17,16 @@ const fmt = (value: number | null | undefined, digits = 0): string =>
 
 const gb = (bytes: number | null | undefined): string => (bytes === null || bytes === undefined ? "—" : fmt(bytes / 1e9, 1));
 
+/** The engine's finish reason in readable form. */
+const finishLabel = (finish: string | null): string =>
+  finish === "stop"
+    ? "Stopped"
+    : finish === "length"
+      ? "Length"
+      : finish === "cancel"
+        ? "Cancelled"
+        : (finish ?? "—");
+
 function Icon({ d, size = 18 }: { d: string; size?: number }) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -29,6 +39,7 @@ const ICONS = {
   gauge: "M12 21a9 9 0 1 0-9-9 M12 12l5-5",
   gpu: "M4 5h16v12H4z M8 9h8v6H8z M12 9v6",
   layers: "M12 3l9 5-9 5-9-5z M3 13l9 5 9-5",
+  memory: "M6 3h12v18H6z M9 7h2M9 11h2M9 15h2",
   cpu: "M7 7h10v10H7z M10 10h4v4h-4z M9 3v3 M15 3v3 M9 18v3 M15 18v3 M3 9h3 M3 15h3 M18 9h3 M18 15h3",
   thermometer: "M14 14V5a2 2 0 0 0-4 0v9a4 4 0 1 0 4 0z",
   bolt: "M13 2L4 14h6l-1 8 9-12h-6z",
@@ -126,7 +137,11 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
   }
   const vramRatio = vramUsed !== null && vramTotal ? (vramUsed / vramTotal) * 100 : null;
   const ramRatio = ramUsed !== null && ramTotal ? (ramUsed / ramTotal) * 100 : null;
-  const contextUsed = metrics?.kvUsedTokens ?? null;
+  // The engine only counts KV cells a running request holds, so an idle model reads zero. Show the
+  // last request's prompt instead, which is the conversation still parked in memory.
+  const liveKv = metrics?.kvUsedTokens ?? null;
+  const lastRequestPrompt = metrics?.recentRequests?.[0]?.promptTokens ?? null;
+  const contextUsed = liveKv !== null && liveKv > 0 ? liveKv : (lastRequestPrompt ?? liveKv);
   const contextMax = metrics?.maxContextTokens ?? null;
   const contextRatio = contextUsed !== null && contextMax ? (contextUsed / contextMax) * 100 : null;
 
@@ -216,6 +231,15 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
           sub="Processor load"
           ratio={metrics?.cpuLoad ?? null}
           available={metrics?.cpuLoad != null}
+        />
+        <Metric
+          label="System RAM"
+          icon={ICONS.memory}
+          value={gb(ramUsed)}
+          unit={ramTotal ? `/ ${gb(ramTotal)} GB` : "GB"}
+          sub="Memory in use"
+          ratio={ramRatio}
+          available={ramUsed !== null}
         />
         {view === "detailed" && <Metric label="GPU temp" icon={ICONS.thermometer} value={fmt(metrics?.gpuTemp ?? null)} unit={metrics?.gpuTemp !== null && metrics?.gpuTemp !== undefined ? "°C" : ""} sub={metrics?.gpuName ?? "GPU temperature"} ratio={metrics?.gpuTemp !== null && metrics?.gpuTemp !== undefined ? (metrics.gpuTemp / 90) * 100 : null} available={metrics?.gpuTemp != null} />}
         {view === "detailed" && <Metric label="Power" icon={ICONS.bolt} value={fmt(metrics?.gpuPower ?? null)} unit={metrics?.gpuPower !== null && metrics?.gpuPower !== undefined ? "W" : ""} sub="GPU power draw" ratio={metrics?.gpuPower !== null && metrics?.gpuPower !== undefined ? (metrics.gpuPower / (gpuLimit ?? 150)) * 100 : null} available={metrics?.gpuPower != null} />}
@@ -310,13 +334,6 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
                 <small>{contextUsed !== null && contextMax !== null ? `${fmt(contextUsed)} / ${fmt(contextMax)}` : "No recorded request usage"}</small>
               </div>
             </div>
-            <div className="bar-reading">
-              <span>System RAM</span>
-              <span className="muted">{ramUsed !== null && ramTotal !== null ? `${gb(ramUsed)} / ${gb(ramTotal)} GB` : "—"}</span>
-            </div>
-            <div className="progress">
-              <span style={{ width: `${ramRatio ?? 0}%` }} />
-            </div>
           </section>
 
           <section className="card recent-requests">
@@ -332,20 +349,31 @@ export function MonitorPanel({ snapshot, basalt, onRefresh }: Props) {
                   <th className="num">Duration</th>
                 </tr>
               </thead>
-              <tbody>
-                {phase === "idle" ? (
-                  <tr><td colSpan={6} className="muted">No requests yet</td></tr>
-                ) : (
-                  <tr>
-                    <td>{new Date().toLocaleTimeString()}</td>
-                    <td>{phaseLabel}</td>
-                    <td className="num">{fmt(Number(status?.prompt_tokens ?? 0))}</td>
-                    <td className="num">{fmt(Number(status?.generated ?? 0))}</td>
-                    <td className="num">{fmt(Number(status?.tokens_per_s ?? 0), 1)}</td>
-                    <td className="num">{status?.elapsed_s ? `${fmt(Number(status.elapsed_s), 1)}s` : "—"}</td>
-                  </tr>
-                )}
-              </tbody>
+                <tbody>
+                  {(metrics?.recentRequests ?? []).slice(0, 8).map((row) => (
+                    <tr key={row.id ?? `${row.time}-${row.promptTokens}`}>
+                      <td>{row.time !== null ? new Date(row.time * 1000).toLocaleTimeString() : "—"}</td>
+                      <td>{finishLabel(row.finish)}</td>
+                      <td className="num">{fmt(row.promptTokens)}</td>
+                      <td className="num">{fmt(row.outputTokens)}</td>
+                      <td className="num">{fmt(row.tokPerS, 1)}</td>
+                      <td className="num">{row.durationS !== null ? `${fmt(row.durationS, 1)}s` : "—"}</td>
+                    </tr>
+                  ))}
+                  {(metrics?.recentRequests ?? []).length === 0 && phase !== "idle" && (
+                    <tr>
+                      <td>{new Date().toLocaleTimeString()}</td>
+                      <td>{phaseLabel}</td>
+                      <td className="num">{fmt(Number(status?.prompt_tokens ?? 0))}</td>
+                      <td className="num">{fmt(Number(status?.generated ?? 0))}</td>
+                      <td className="num">{fmt(Number(status?.tokens_per_s ?? 0), 1)}</td>
+                      <td className="num">{status?.elapsed_s ? `${fmt(Number(status.elapsed_s), 1)}s` : "—"}</td>
+                    </tr>
+                  )}
+                  {(metrics?.recentRequests ?? []).length === 0 && phase === "idle" && (
+                    <tr><td colSpan={6} className="muted">No requests yet</td></tr>
+                  )}
+                </tbody>
             </table>
           </section>
         </div>

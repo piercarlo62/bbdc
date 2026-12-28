@@ -1,5 +1,17 @@
 import { runProcess } from "./agent/tools/process.js";
 
+/** One finished request, as the server's /metrics reports it (its history, newest first). */
+export interface RecentRequest {
+  id: string | null;
+  /** Start time, epoch seconds. */
+  time: number | null;
+  finish: string | null;
+  promptTokens: number | null;
+  outputTokens: number | null;
+  tokPerS: number | null;
+  durationS: number | null;
+}
+
 /** The host/GPU readings the Basalt server publishes on its /metrics endpoint, plus nvidia-smi. */
 export interface MonitorMetrics {
   gpuUtil: number | null;
@@ -27,6 +39,7 @@ export interface MonitorMetrics {
   cacheBytes: number | null;
   prefixHitTokens: number | null;
   prefixQueryTokens: number | null;
+  recentRequests: RecentRequest[];
 }
 
 const EMPTY: MonitorMetrics = {
@@ -55,6 +68,7 @@ const EMPTY: MonitorMetrics = {
   cacheBytes: null,
   prefixHitTokens: null,
   prefixQueryTokens: null,
+  recentRequests: [],
 };
 
 /**
@@ -122,6 +136,18 @@ export function parseMetrics(payload: unknown): MonitorMetrics {
   out.cacheBytes = conversation.cache_mib != null ? Number(conversation.cache_mib) * 1_048_576 : null;
   out.prefixHitTokens = gpuNumber(totals.reused);
   out.prefixQueryTokens = gpuNumber(totals.prompt);
+  // The engine's own request history: newest first, one row per finished request.
+  out.recentRequests = Array.isArray(root.requests)
+    ? (root.requests as any[]).slice(0, 10).map((row) => ({
+        id: typeof row?.id === "string" ? row.id : null,
+        time: gpuNumber(row?.time),
+        finish: typeof row?.finish === "string" ? row.finish : null,
+        promptTokens: gpuNumber(row?.prompt_tokens),
+        outputTokens: gpuNumber(row?.output_tokens),
+        tokPerS: gpuNumber(row?.decode_tok_s),
+        durationS: gpuNumber(row?.duration_s),
+      }))
+    : [];
   return out;
 }
 

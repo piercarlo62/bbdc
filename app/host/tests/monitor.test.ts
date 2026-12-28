@@ -12,7 +12,26 @@ const SAMPLE = {
     slots: { total: 1, active: 0, queue_depth: 0 },
     kv: { used_tokens: 8192, capacity_tokens: 524288 },
   },
-  requests: [],
+  requests: [
+    {
+      id: "r_0831",
+      time: 1798045223.4,
+      finish: "stop",
+      prompt_tokens: 44574,
+      output_tokens: 195,
+      decode_tok_s: 444.5,
+      duration_s: 2.6,
+    },
+    {
+      id: "r_0830",
+      time: 1798045210,
+      finish: "length",
+      prompt_tokens: 1200,
+      output_tokens: 512,
+      decode_tok_s: 390.2,
+      duration_s: 9.1,
+    },
+  ],
   totals: { since: 1798045223, requests: 831, prompt: 45214940, reused: 43691806 },
   conversation: { cache_mib: 64, cache_slots: 4 },
   hardware: {
@@ -61,6 +80,20 @@ describe("monitor metrics from the engine JSON", () => {
     expect(m.prefixHitTokens).toBe(43691806);
     expect(m.prefixQueryTokens).toBe(45214940);
     expect(m.modelState).toBe(1);
+    expect(m.recentRequests).toHaveLength(2);
+    expect(m.recentRequests[0]).toMatchObject({
+      id: "r_0831",
+      finish: "stop",
+      promptTokens: 44574,
+      outputTokens: 195,
+      tokPerS: 444.5,
+      durationS: 2.6,
+    });
+  });
+
+  it("reads no requests when the engine reports none", () => {
+    expect(parseMetrics({ ...SAMPLE, requests: [] }).recentRequests).toEqual([]);
+    expect(parseMetrics("{}").recentRequests).toEqual([]);
   });
 
   it("falls back to the last history speed when nothing is running", () => {
