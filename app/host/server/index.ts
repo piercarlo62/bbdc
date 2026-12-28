@@ -15,6 +15,25 @@ let config: McvConfig = loadConfig();
 logger.info(`basalt root: ${config.basaltRoot || "(not found)"} · models folder: ${config.modelsFolder}`);
 logger.setTrace(config.debugTrace?.enabled && config.debugTrace?.dir ? config.debugTrace.dir : null);
 const lifecycle = new BasaltLifecycle(config, logger);
+
+// Safety net for the desktop shell being killed instead of closed: when the app that owns this host
+// disappears, stop Basalt (with its process tree) so nothing is left holding the GPU or the port.
+if (process.env.MCV_HOST_WATCHDOG === "1") {
+  const parentPid = process.ppid;
+  const watchdog = setInterval(() => {
+    let alive = true;
+    try {
+      process.kill(parentPid, 0);
+    } catch {
+      alive = false;
+    }
+    if (alive) return;
+    clearInterval(watchdog);
+    logger.warn("the desktop app went away; stopping Basalt and exiting");
+    void lifecycle.stop().finally(() => process.exit(0));
+  }, 2000);
+  watchdog.unref?.();
+}
 const hub = new McpHub(logger, () => config);
 const downloads = new Downloads(logger);
 downloads.startMonitoring();

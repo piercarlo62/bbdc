@@ -1,6 +1,6 @@
 {
   "name": "bbdc-host",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "type": "module",
   "description": "BBDC host: loopback HTTP + WebSocket server, Basalt lifecycle, agent loop, tools",

@@ -3,12 +3,20 @@ import net from "node:net";
 import {
   basaltOnPort,
   freePort,
+  netstatListenerPid,
   portListening,
   serverDoneStats,
   serverLineLoading,
 } from "../server/basalt/lifecycle.js";
 
 describe("port checks", () => {
+  it("reads the owning PID out of a netstat line", () => {
+    expect(netstatListenerPid("  TCP    127.0.0.1:8091        0.0.0.0:0     LISTENING       1604", 8091)).toBe(1604);
+    expect(netstatListenerPid("  TCP    127.0.0.1:8092        0.0.0.0:0     LISTENING       1604", 8091)).toBeNull();
+    expect(netstatListenerPid("  TCP    127.0.0.1:8091        0.0.0.0:0     ESTABLISHED     1604", 8091)).toBeNull();
+    expect(netstatListenerPid("not a netstat line", 8091)).toBeNull();
+  });
+
   it("tells a listening port from a free one, and a plain socket from Basalt", { timeout: 15_000 }, async () => {
     const server = net.createServer();
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

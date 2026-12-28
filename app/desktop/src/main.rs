@@ -119,6 +119,8 @@ fn spawn(program: &str, args: &[String], cwd: &Path, data_dir: &Path) -> Option<
             "MCV_APP_EXE",
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from("")),
         )
+        // The host stops Basalt when this shell dies unexpectedly.
+        .env("MCV_HOST_WATCHDOG", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

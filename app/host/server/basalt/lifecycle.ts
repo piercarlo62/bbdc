@@ -7,6 +7,7 @@ import { basaltBinary } from "../config.js";
 import { writeBasaltConfig } from "./configWriter.js";
 import { BasaltClient, sanitizeApiKey } from "./client.js";
 import { ensureBasaltEnvironment } from "./environment.js";
+import { runProcess } from "../agent/tools/process.js";
 import type { Logger } from "../logger.js";
 
 type Listener = (state: BasaltState) => void;
@@ -77,6 +78,54 @@ export function basaltOnPort(host: string, port: number): Promise<boolean> {
     });
     request.once("error", () => resolve(false));
   });
+}
+
+/** The PID column of a `netstat -ano` line when it is the listener for this port. */
+export function netstatListenerPid(line: string, port: number): number | null {
+  const parts = line.trim().split(/\s+/);
+  if (parts.length < 5) return null;
+  if (!/^LISTENING$/i.test(parts[3])) return null;
+  if (!parts[1].endsWith(`:${port}`)) return null;
+  const pid = Number(parts[4]);
+  return Number.isFinite(pid) ? pid : null;
+}
+
+async function portOwnerPid(port: number): Promise<number | null> {
+  const listing = await runProcess("netstat", ["-ano", "-p", "tcp"], { timeoutMs: 10_000 });
+  if (listing.code === 0) {
+    const found = listing.stdout.split(/\r?\n/).map((line) => netstatListenerPid(line, port)).find((pid) => pid !== null);
+    if (found) return found;
+  }
+  const query = await runProcess(
+    "powershell",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess`,
+    ],
+    { timeoutMs: 10_000 },
+  );
+  const pid = Number(query.stdout.trim());
+  return Number.isFinite(pid) && pid > 0 ? pid : null;
+}
+
+/**
+ * Stop a Basalt server that is still listening on a port, together with its child processes, and
+ * wait for the port to come free. A leftover from an earlier app must not be reused or linger.
+ */
+export async function stopBasaltServer(port: number): Promise<{ ok: boolean; error?: string }> {
+  const pid = await portOwnerPid(port);
+  if (!pid) return { ok: false, error: "no process owns the port" };
+  const kill = await runProcess("taskkill", ["/PID", String(pid), "/T", "/F"], { timeoutMs: 15_000 });
+  if (kill.code !== 0) {
+    return { ok: false, error: (kill.stderr.trim() || `taskkill exited ${kill.code ?? "?"}`).slice(-200) };
+  }
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (!(await portListening("127.0.0.1", port))) return { ok: true };
+    await sleep(1000);
+  }
+  return { ok: false, error: "the port is still listening after the kill" };
 }
 
 export async function freePort(): Promise<number> {
@@ -186,23 +235,20 @@ export class BasaltLifecycle {
     const host = this.config.server.host || "127.0.0.1";
     let port = options.port ?? this.config.server.port ?? 0;
 
-    // A healthy Basalt already on the configured port (a second window, or a server orphaned by an
-    // earlier app) is adopted rather than fought over; anything else on it means moving aside. Without
-    // this the spawn loop kept dying on "port in use" while the sidebar flickered load/unload.
+    // A Basalt left listening on the configured port belongs to an app that went away; reuse would
+    // leave the new app talking to a stuck or stale server. Stop it and start ours fresh instead.
+    // Anything else on the port (not a Basalt) means simply moving aside.
     if (!options.port && port > 0 && (await portListening(host, port))) {
-      // Give a server that is still booting a moment to answer before calling the port foreign.
-      let healthy = await basaltOnPort(host, port);
-      for (let attempt = 0; !healthy && attempt < 8; attempt += 1) {
-        await sleep(1000);
-        healthy = await basaltOnPort(host, port);
+      if (await basaltOnPort(host, port)) {
+        this.logger.info(`a leftover Basalt server is on ${host}:${port}; stopping it before starting ours`);
+        const stopped = await stopBasaltServer(port);
+        if (!stopped.ok) this.logger.warn(`could not stop the leftover server: ${stopped.error ?? "unknown"}`);
       }
-      if (healthy) {
-        this.logger.info(`a Basalt server is already listening on ${host}:${port}; using it`);
-        return this.adoptServer(host, port, options);
+      if (await portListening(host, port)) {
+        const taken = port;
+        port = await freePort();
+        this.logger.warn(`port ${taken} is still in use; switching to ${port}`);
       }
-      const taken = port;
-      port = await freePort();
-      this.logger.warn(`port ${taken} is used by another program; switching to ${port}`);
     }
 
     // Keep the chosen port for later starts, including when this attempt replaced a taken one.
@@ -281,25 +327,6 @@ export class BasaltLifecycle {
     return { ok: true };
   }
 
-  /** A healthy server was already there: use it instead of spawning a second one. */
-  private async adoptServer(
-    host: string,
-    port: number,
-    options: StartOptions,
-  ): Promise<{ ok: boolean; error?: string }> {
-    this.client = new BasaltClient(`http://${host}:${port}`, sanitizeApiKey(this.config.server.apiKey), this.logger);
-    this.patch({ running: true, pid: null, port, lastError: null });
-    const up = await this.waitForHealth(options.timeoutMs ?? 60_000, true);
-    if (!up.ok) {
-      this.client = null;
-      this.patch({ running: false, lastError: up.error });
-      return { ok: false, error: up.error };
-    }
-    this.startPoll();
-    await this.loadSelectedModels(options);
-    return { ok: true };
-  }
-
   private async loadSelectedModels(options: StartOptions): Promise<void> {
     if (options.load === false) return;
     const selected = this.config.models.filter((m) => m.selected !== false);
@@ -317,16 +344,12 @@ export class BasaltLifecycle {
     this.patch({ loading: false });
   }
 
-  private async waitForHealth(timeoutMs: number, adopted = false): Promise<{ ok: boolean; error?: string }> {
+  private async waitForHealth(timeoutMs: number): Promise<{ ok: boolean; error?: string }> {
     const deadline = Date.now() + timeoutMs;
     let last = "";
     while (Date.now() < deadline) {
-      // An adopted server has no child of ours to watch; only a spawned one can die on us.
-      if (!adopted && (!this.child || this.child.exitCode !== null)) {
+      if (!this.child || this.child.exitCode !== null) {
         return { ok: false, error: last || "basalt exited before it became ready" };
-      }
-      if (adopted && !this.client) {
-        return { ok: false, error: "adopted server is gone" };
       }
       const base = this.baseUrl();
       if (!base) return { ok: false, error: "no server port" };
