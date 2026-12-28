@@ -113,8 +113,11 @@ Every turn is checkpointed in a private git repository for that chat (`%APPDATA%
   and receive the model's text in the `MCV_INPUT` variable.
 - **Blocked folders**: paths the assistant may never read or write, in any mode.
 
-**Skills** (sidebar) are instruction packs you write yourself: a name, a description and the instructions.
-Enable them and the model can use them when they fit the task.
+**Skills** (sidebar) are instruction packs you write yourself: a name, a description, the instructions and
+optional trigger phrases and a workspace restriction. When an enabled skill's trigger phrase appears in
+your message, its full instructions are added to that answer, and the chat shows which skills were used
+(✦ skill, while it streams and on the saved message). Without trigger phrases a skill is only listed for
+the model to consider.
 
 ## 8. Monitor, logs and diagnostics
 

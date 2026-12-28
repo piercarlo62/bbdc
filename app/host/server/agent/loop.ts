@@ -197,8 +197,11 @@ export class AgentLoop {
         this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
       }
       tracker.snapshot();
+      // Which saved skills apply is known before the first token: announce them while the answer streams.
+      const turnSkills = skillsForMessage(this.deps.config, chat, text).map((skill) => skill.name);
+      for (const name of turnSkills) this.deps.emit(chat.id, { kind: "skill", skill: name });
       try {
-        await this.runLoop(chat, client, signal, tracker, turnStartedAt, text);
+        await this.runLoop(chat, client, signal, tracker, turnStartedAt, text, turnSkills);
       } catch (e) {
         if (!signal.aborted) {
           const message = e instanceof Error ? e.message : String(e);
@@ -294,6 +297,7 @@ export class AgentLoop {
     tracker: WorkspaceTracker,
     turnStartedAt: number,
     text: string,
+    turnSkills: string[],
   ): Promise<void> {
     let round = 0;
     let correctedMarkup = false;
@@ -437,6 +441,7 @@ export class AgentLoop {
           ttftMs: serverTtft ?? streamed.localTtftMs ?? enginePromptMs,
           elapsedMs: Math.max(0, Date.now() - turnStartedAt),
         };
+        if (turnSkills.length) answer.skills = [...turnSkills];
         this.deps.save(chat);
       }
       // Files a script wrote are swept before "done" so the client's refresh sees them.

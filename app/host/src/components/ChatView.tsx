@@ -23,6 +23,8 @@ import { ResponseSettings } from "./ResponseSettings";
 export interface AssistantDraft {
   content: string;
   reasoning: string;
+  /** Saved skills whose instructions were injected for this answer. */
+  skills?: string[];
 }
 
 interface Props {
@@ -174,6 +176,19 @@ function ToolSummary({ cards }: { cards: Record<string, ToolCard> }) {
   );
 }
 
+/** The saved skills whose instructions this answer followed, shown like the tool summary. */
+function SkillPills({ names }: { names?: string[] }) {
+  if (!names?.length) return null;
+  return (
+    <div className="msg-skills" title="saved skills used for this answer">
+      <span className="msg-skills__label">✦ skill</span>
+      {names.map((name) => (
+        <span key={name} className="skill-pill">{name}</span>
+      ))}
+    </div>
+  );
+}
+
 /** A timing figure: milliseconds under a second, seconds after that. */
 function metricSeconds(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "—";
@@ -288,6 +303,7 @@ function MessageView({ chat, streaming, actions }: { chat: Chat; streaming: bool
     return (
       <div className={`msg assistant${step ? " msg--step" : ""}`}>
         {!step && <div className="role">Assistant</div>}
+        <SkillPills names={message.skills} />
         {message.reasoning && (
           <details className="reasoning">
             <summary>reasoning</summary>
@@ -781,6 +797,7 @@ export function ChatView(props: Props) {
         {draft && (
           <div className="msg assistant drafting">
             <div className="role">Assistant</div>
+            <SkillPills names={draft.skills} />
             {draft.reasoning && (
               <details className="reasoning" open>
                 <summary>reasoning</summary>

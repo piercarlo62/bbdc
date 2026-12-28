@@ -383,6 +383,14 @@ export function App() {
       case "delta":
         setDraft((d) => ({ ...(d ?? { content: "", reasoning: "" }), content: (d?.content ?? "") + (ev.text ?? "") }));
         break;
+      case "skill":
+        if (ev.skill) {
+          setDraft((d) => {
+            const names = d?.skills ?? [];
+            return { ...(d ?? { content: "", reasoning: "" }), skills: names.includes(ev.skill!) ? names : [...names, ev.skill!] };
+          });
+        }
+        break;
       case "tool_start":
         if (ev.call) {
           setToolCards((cards) => ({

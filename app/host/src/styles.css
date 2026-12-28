@@ -646,6 +646,16 @@ button.link:hover { text-decoration: underline; }
 button.link.danger, button.danger { color: var(--err); }
 .msg-meta { display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 11px; color: var(--muted); }
 .msg-meta time { white-space: nowrap; }
+.msg-skills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.msg-skills__label { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.skill-pill {
+  font-size: 12px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
 .msg-metrics { display: inline-flex; gap: 8px; white-space: nowrap; }
 .msg-metrics span + span::before { content: "·"; margin-right: 8px; opacity: 0.7; }
 .msg-actions { display: inline-flex; align-items: center; gap: 2px; }

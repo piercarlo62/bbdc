@@ -280,6 +280,8 @@ export interface ChatMessage {
   attachments?: StoredAttachment[];
   deliverables?: Deliverable[];
   metrics?: MessageMetrics;
+  /** Names of the saved skills whose instructions were injected for this answer. */
+  skills?: string[];
   ts?: number;
 }
 
@@ -362,6 +364,8 @@ export interface ToolCard {
 export interface AgentEvent {
   kind: string;
   text?: string;
+  /** The name of a saved skill whose instructions were injected for this turn. */
+  skill?: string;
   call?: ToolCall;
   result?: { ok: boolean; content: string };
   finish?: string;

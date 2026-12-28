@@ -185,6 +185,7 @@ export interface ToolCall {
 export type AgentEvent =
   | { kind: "reasoning"; text: string }
   | { kind: "delta"; text: string }
+  | { kind: "skill"; skill: string }
   | { kind: "tool_start"; call: ToolCall }
   | { kind: "tool_args"; call: ToolCall; text: string }
   | { kind: "tool_call"; call: ToolCall }
@@ -260,6 +261,8 @@ export interface ChatMessage {
   attachments?: Attachment[];
   deliverables?: Deliverable[];
   metrics?: MessageMetrics;
+  /** Names of the saved skills whose instructions were injected for this answer. */
+  skills?: string[];
   ts?: number;
 }
 
