@@ -189,6 +189,9 @@ export interface PendingAttachment {
   mediaType: string;
   dataBase64: string;
   path?: string;
+  /** Size and modified time make a dropped file identifiable, so the same drop cannot duplicate it. */
+  size?: number;
+  lastModified?: number;
 }
 
 /** An attachment stored on a message (resolved by the host). */

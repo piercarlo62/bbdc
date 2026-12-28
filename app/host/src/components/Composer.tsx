@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { CompositionEvent } from "react";
 import type { Chat, GateMode, PendingAttachment, ThinkingLevel } from "../types";
 
 const MODES: Array<{ value: GateMode; label: string; hint: string }> = [
@@ -68,6 +69,34 @@ export function Composer(props: Props) {
   const [slashQuery, setSlashQuery] = useState("");
   const [elapsed, setElapsed] = useState(0);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // Voice typing (and other IME input) can write its composed text back after the state has been
+  // cleared on send; remember a clear that has to wait for the composition to finish.
+  const composingRef = useRef(false);
+  const pendingClearRef = useRef(false);
+
+  useEffect(() => {
+    if (text !== "") return;
+    const element = textareaRef.current;
+    if (!element || element.value === "") return;
+    if (composingRef.current) {
+      pendingClearRef.current = true;
+      return;
+    }
+    element.value = "";
+  }, [text]);
+
+  const onCompositionStart = () => {
+    composingRef.current = true;
+  };
+
+  const onCompositionEnd = (event: CompositionEvent<HTMLTextAreaElement>) => {
+    composingRef.current = false;
+    if (pendingClearRef.current) {
+      pendingClearRef.current = false;
+      event.currentTarget.value = "";
+    }
+  };
 
   useEffect(() => {
     if (!streaming) return;
@@ -134,8 +163,11 @@ export function Composer(props: Props) {
         )}
 
         <textarea
+          ref={textareaRef}
           className="composer-input"
           value={text}
+          onCompositionStart={onCompositionStart}
+          onCompositionEnd={onCompositionEnd}
           rows={1}
           placeholder={
             streaming && props.whileBusy === "queue"
@@ -156,6 +188,9 @@ export function Composer(props: Props) {
             }
           }}
           onKeyDown={(event) => {
+            // While a composition (voice typing, IME) is open, Enter confirms the candidate text
+            // rather than sending the message.
+            if (composingRef.current || event.nativeEvent.isComposing) return;
             if (slashOpen && slashCommands.length > 0 && event.key === "Enter") {
               event.preventDefault();
               const command = slashCommands[0];

@@ -481,11 +481,29 @@ export function ChatView(props: Props) {
     if (next.text.trim()) props.onSend(next.text, next.attachments);
   }, [streaming, queued]);
 
+  /** Same file dropped twice must not produce two chips: keyed by name, size and modified time. */
+  const attachmentKey = (file: PendingAttachment): string =>
+    `${file.name}|${file.size ?? ""}|${file.lastModified ?? ""}`;
+
+  const addFiles = (files: PendingAttachment[]) => {
+    setAttachments((current) => {
+      const known = new Set(current.map(attachmentKey));
+      const fresh = files.filter((file) => !known.has(attachmentKey(file)));
+      return [...current, ...fresh];
+    });
+  };
+
   const dropFiles = async (list: FileList | File[]) => {
     const files = await readFiles([...list]);
     if (files.length === 0) return;
-    setAttachments((current) => [...current, ...files]);
+    addFiles(files);
   };
+
+  // One set of listeners for the whole window; the drop used to be handled here *and* by the
+  // element's own onDrop, which inserted the same files twice.
+  const dropFilesRef = useRef(dropFiles);
+  dropFilesRef.current = dropFiles;
+  const draggingRef = useRef(false);
 
   useEffect(() => {
     const carriesFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
@@ -493,16 +511,23 @@ export function ChatView(props: Props) {
       if (!carriesFiles(e)) return;
       e.preventDefault();
       e.dataTransfer!.dropEffect = "copy";
-      if (!dragging) setDragging(true);
+      if (!draggingRef.current) {
+        draggingRef.current = true;
+        setDragging(true);
+      }
     };
     const onDrop = (e: DragEvent) => {
       if (!carriesFiles(e)) return;
       e.preventDefault();
+      draggingRef.current = false;
       setDragging(false);
-      if (e.dataTransfer?.files?.length) void dropFiles(e.dataTransfer.files);
+      if (e.dataTransfer?.files?.length) void dropFilesRef.current(e.dataTransfer.files);
     };
     const onDragLeave = (e: DragEvent) => {
-      if (!e.relatedTarget) setDragging(false);
+      if (!e.relatedTarget) {
+        draggingRef.current = false;
+        setDragging(false);
+      }
     };
     window.addEventListener("dragover", onDragOver);
     window.addEventListener("drop", onDrop);
@@ -512,7 +537,7 @@ export function ChatView(props: Props) {
       window.removeEventListener("drop", onDrop);
       window.removeEventListener("dragleave", onDragLeave);
     };
-  }, [dragging]);
+  }, []);
 
   if (!chat) {
     return <div className="empty">Select or create a chat.</div>;
@@ -540,7 +565,7 @@ export function ChatView(props: Props) {
   const browse = async () => {
     const files = await pickFiles();
     if (files.length === 0) return;
-    setAttachments((current) => [...current, ...files]);
+    addFiles(files);
   };
 
   const browseFolder = async () => {
@@ -619,21 +644,7 @@ export function ChatView(props: Props) {
   };
 
   return (
-    <div
-      className={`chat ${dragging ? "dragging" : ""}`}
-      onDragOver={(e) => {
-        if (!Array.from(e.dataTransfer.types).includes("Files")) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "copy";
-        if (!dragging) setDragging(true);
-      }}
-      onDrop={(e) => {
-        if (!Array.from(e.dataTransfer.types).includes("Files")) return;
-        e.preventDefault();
-        setDragging(false);
-        if (e.dataTransfer.files.length) void dropFiles(e.dataTransfer.files);
-      }}
-    >
+    <div className={`chat ${dragging ? "dragging" : ""}`}>
       {dragging && <div className="drop-overlay">Drop files to attach</div>}
       <header className="chat-header">
         <div className="chat-header__row">

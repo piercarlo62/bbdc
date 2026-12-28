@@ -7,6 +7,8 @@ export interface PickedFile {
   mediaType: string;
   dataBase64: string;
   path?: string;
+  size?: number;
+  lastModified?: number;
 }
 
 function toBase64(buffer: ArrayBuffer): string {
@@ -30,6 +32,8 @@ export async function readFiles(files: File[]): Promise<PickedFile[]> {
         mediaType: file.type || "application/octet-stream",
         dataBase64: toBase64(buffer),
         path: typeof file.path === "string" ? file.path : undefined,
+        size: file.size,
+        lastModified: file.lastModified,
       });
     } catch {
       /* a file that cannot be read is skipped */
