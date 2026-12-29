@@ -162,6 +162,63 @@ describe("agent loop against a mock Basalt server", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
+  it("gives reasoning a ceiling unless the chat sets its own budget", async () => {
+    const requests: any[] = [];
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        if (req.url === "/apply-template") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ prompt: "" }));
+          return;
+        }
+        if (req.url === "/tokenize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ tokens: [] }));
+          return;
+        }
+        requests.push(JSON.parse(raw || "{}"));
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(chunkText("ok"));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-budget-"));
+    const store = new ChatStore(fs.mkdtempSync(path.join(os.tmpdir(), "mcv-chats-")));
+    const config: McvConfig = {
+      ...defaultConfig(),
+      workspaceRoot: workspace,
+      chat: { ...defaultConfig().chat, thinking: "default", maxReasoningTokens: 32768 },
+      models: [{ alias: "mock", model: "mock", gpu: "", kv: "", maxContext: 0, vision: "", effort: "high" }],
+    };
+    const makeLoop = () =>
+      new AgentLoop({
+        config,
+        logger,
+        registry: createToolRegistry(config, logger),
+        sessions: new SessionManager(),
+        getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
+        getModel: () => "mock",
+        emit: () => {},
+        askApproval: async () => "allow",
+        save: (c) => store.save(c),
+      });
+
+    const plain = store.create({ workspace, mode: "manual" });
+    await makeLoop().runTurn(plain, "hello");
+    expect(requests.at(-1).reasoning_budget_tokens).toBe(32768);
+
+    const custom = store.create({ workspace, mode: "manual" });
+    custom.thinkingBudget = 999;
+    await makeLoop().runTurn(custom, "hello");
+    expect(requests.at(-1).reasoning_budget_tokens).toBe(999);
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
   it("attaches the server's TTFT and the turn's elapsed time to the final answer", async () => {
     const server = http.createServer((req, res) => {
       let raw = "";

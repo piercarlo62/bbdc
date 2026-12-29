@@ -53,6 +53,7 @@ export function defaultConfig(): McvConfig {
       defaultThinking: "default",
       askWorkspaceOnNewChat: true,
       compaction: { enabled: true, thresholdPct: 70, keepLast: 6, mode: "summarize" },
+      maxReasoningTokens: 32768,
       attachmentsDir: "",
     },
   };
@@ -218,6 +219,7 @@ export function normalizeConfig(raw: unknown): McvConfig {
         : "default",
       askWorkspaceOnNewChat: asBool(chat.askWorkspaceOnNewChat, true),
       compaction: normalizeCompaction(compactionRaw, d.chat.compaction),
+      maxReasoningTokens: Math.max(0, Math.round(asNumber((chat as Record<string, unknown>).maxReasoningTokens, 32768))),
       attachmentsDir: asString(chat.attachmentsDir, "").trim(),
     },
   };

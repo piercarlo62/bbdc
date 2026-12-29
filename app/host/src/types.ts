@@ -157,6 +157,8 @@ export interface Config {
     defaultThinking: ThinkingLevel;
     askWorkspaceOnNewChat: boolean;
     compaction: CompactionSettings;
+    /** Ceiling for one answer's reasoning when the chat sets no budget (0 = unlimited). */
+    maxReasoningTokens: number;
     attachmentsDir: string;
   };
 }

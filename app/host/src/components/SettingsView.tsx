@@ -212,6 +212,7 @@ export function SettingsView({
   const [compactionPct, setCompactionPct] = useState(config.chat.compaction.thresholdPct);
   const [compactionKeep, setCompactionKeep] = useState(config.chat.compaction.keepLast);
   const [compactionMode, setCompactionMode] = useState<"summarize" | "drop">(config.chat.compaction.mode);
+  const [maxReasoning, setMaxReasoning] = useState(config.chat.maxReasoningTokens);
   const [saved, setSaved] = useState(false);
   const saveTimer = useRef<number | null>(null);
   const persistRef = useRef<() => void>(() => {});
@@ -248,6 +249,7 @@ export function SettingsView({
     compactionPct,
     compactionKeep,
     compactionMode,
+    maxReasoning,
     attachmentsDir,
   });
   // Every change is written straight away; the toast confirms it.
@@ -283,6 +285,7 @@ export function SettingsView({
         defaultThinking,
         askWorkspaceOnNewChat: askWorkspace,
         compaction: { enabled: compactionEnabled, thresholdPct: compactionPct, keepLast: compactionKeep, mode: compactionMode },
+        maxReasoningTokens: maxReasoning,
         attachmentsDir,
       },
     };
@@ -961,7 +964,21 @@ export function SettingsView({
               <option value="drop">Drop older messages</option>
             </select>
           </label>
+          <label className="field">
+            <span>Reasoning ceiling per answer (0 = unlimited)</span>
+            <input
+              type="number"
+              min={0}
+              step={1024}
+              value={maxReasoning}
+              onChange={(e) => setMaxReasoning(Math.max(0, Math.round(Number(e.target.value))))}
+            />
+          </label>
         </div>
+        <p className="hint">
+          The ceiling applies when a chat does not set its own reasoning budget. Without one a long
+          reasoning turn can fill the context and come back empty.
+        </p>
       </section>
 
           <section data-panel="about" data-search="about version basalt running loaded pid error app update check diagnostics privacy logs">

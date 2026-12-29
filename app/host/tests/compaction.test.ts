@@ -58,6 +58,41 @@ describe("chat compaction", () => {
     expect(chat.messages).toHaveLength(1);
   });
 
+  it("uses the last request's token count and keeps room for the answer", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-compact-"));
+    const store = new ChatStore(dir);
+    const chat = store.create({ workspace: dir, mode: "manual" });
+    chat.messages = Array.from({ length: 8 }, (_, i) => ({ role: "user" as const, content: `m${i}` }));
+    const config: McvConfig = {
+      ...defaultConfig(),
+      models: [{ model: path.join(dir, "m.basalt"), alias: "m", gpu: "0", kv: "int8", maxContext: 1000, vision: "off" }],
+      chat: { ...defaultConfig().chat, compaction: { enabled: true, thresholdPct: 50, keepLast: 2, mode: "summarize" } },
+    };
+    // The measure would say "small", but the server's own count is what the model will really see.
+    const result = await maybeCompact(chat, config, fakeClient(10, "unused"), logger, (c) => store.save(c), {
+      lastPromptTokens: 900,
+    });
+    expect(result.compacted).toBe(true);
+    expect(result.tokens).toBe(900);
+  });
+
+  it("waits while the prompt still leaves room for a full answer", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-compact-"));
+    const store = new ChatStore(dir);
+    const chat = store.create({ workspace: dir, mode: "manual" });
+    chat.messages = Array.from({ length: 8 }, (_, i) => ({ role: "user" as const, content: `m${i}` }));
+    const config: McvConfig = {
+      ...defaultConfig(),
+      models: [{ model: path.join(dir, "m.basalt"), alias: "m", gpu: "0", kv: "int8", maxContext: 100_000, vision: "off" }],
+      chat: { ...defaultConfig().chat, compaction: { enabled: true, thresholdPct: 70, keepLast: 2, mode: "summarize" } },
+    };
+    const result = await maybeCompact(chat, config, fakeClient(100, "unused"), logger, (c) => store.save(c), {
+      lastPromptTokens: 30_000,
+    });
+    expect(result.compacted).toBe(false);
+    expect(chat.messages).toHaveLength(8);
+  });
+
   it("drop mode removes the old messages without calling the model", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-compact-"));
     const store = new ChatStore(dir);

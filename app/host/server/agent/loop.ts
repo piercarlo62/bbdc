@@ -192,7 +192,7 @@ export class AgentLoop {
         this.deps.logger.warn(`checkpoint failed: ${e instanceof Error ? e.message : String(e)}`);
       }
       try {
-        await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save);
+        await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save, this.compactionHint());
       } catch (e) {
         this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -290,6 +290,12 @@ export class AgentLoop {
     return { role: message.role, content: message.content };
   }
 
+  /** The server's own token count for the last finished request: compaction's most reliable signal. */
+  private compactionHint(): { lastPromptTokens: number | null } {
+    const stats = this.deps.getStats?.();
+    return { lastPromptTokens: typeof stats?.promptTokens === "number" ? stats.promptTokens : null };
+  }
+
   private async runLoop(
     chat: Chat,
     client: BasaltClient,
@@ -311,7 +317,7 @@ export class AgentLoop {
       // A very long turn can outgrow the context on its own, so compact inside the loop too.
       if (round > 0 && this.deps.config.chat.compaction.enabled) {
         try {
-          await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save);
+          await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save, this.compactionHint());
         } catch (e) {
           this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -330,6 +336,15 @@ export class AgentLoop {
       let reasoningEffort: string | undefined;
       if (thinking !== "none" && thinking !== "default") reasoningEffort = effortOf(thinking);
       else if (thinking === "default") reasoningEffort = effortOf(modelConfig?.effort);
+      // Reasoning that has no ceiling can eat the whole context and return an empty answer; a chat
+      // budget wins, otherwise the configured default applies (0 in the config = no ceiling).
+      const chatBudget = chat.thinkingBudget && chat.thinkingBudget > 0 ? chat.thinkingBudget : 0;
+      const configuredCap = Math.max(0, this.deps.config.chat.maxReasoningTokens ?? 0);
+      const reasoningBudget = enableThinking
+        ? chatBudget > 0
+          ? chatBudget
+          : configuredCap
+        : 0;
       const res = await client.chatCompletion({
         model: modelName,
         messages: this.buildMessages(chat, text),
@@ -337,7 +352,7 @@ export class AgentLoop {
         stream: true,
         session_id: chat.sessionId,
         reasoning_effort: reasoningEffort,
-        reasoning_budget_tokens: chat.thinkingBudget ?? 0,
+        reasoning_budget_tokens: reasoningBudget,
         temperature: chat.response?.temperature,
         top_p: chat.response?.topP,
         top_k: chat.response?.topK,
@@ -447,6 +462,13 @@ export class AgentLoop {
       // Files a script wrote are swept before "done" so the client's refresh sees them.
       this.sweepDeliverables(chat, tracker);
       this.deps.emit(chat.id, { kind: "done", finish: streamed.finish ?? "stop", rounds: round });
+      if (streamed.finish === "length" && !streamed.content.trim() && !streamed.calls.length) {
+        this.deps.logger.warn("the answer hit the output limit and produced no text");
+        this.deps.emit(chat.id, {
+          kind: "error",
+          message: "The answer hit the output limit and produced no text. Lower the thinking effort or raise the reasoning budget.",
+        });
+      }
       return;
     }
   }

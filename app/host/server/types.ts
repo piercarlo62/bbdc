@@ -147,6 +147,11 @@ export interface McvConfig {
     defaultThinking: ThinkingLevel;
     askWorkspaceOnNewChat: boolean;
     compaction: CompactionSettings;
+    /**
+     * Ceiling for one answer's reasoning when the chat does not set a budget itself. 0 means no
+     * ceiling; a runaway answer can otherwise spend the whole context and come back empty.
+     */
+    maxReasoningTokens: number;
     /** Where attachments are copied so the model can always reach them. */
     attachmentsDir: string;
   };

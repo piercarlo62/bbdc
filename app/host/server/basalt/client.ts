@@ -127,7 +127,7 @@ export class BasaltClient {
 
   /** Render the chat template without generating; used to measure a prompt. */
   async applyTemplate(messages: unknown[], tools?: unknown[]): Promise<string> {
-    const body = (await this.postJSON("/apply-template", { messages, tools: tools ?? [] }, 10_000)) as {
+    const body = (await this.postJSON("/apply-template", { messages, tools: tools ?? [] }, 60_000)) as {
       prompt?: string;
     };
     return body.prompt ?? "";
@@ -135,7 +135,7 @@ export class BasaltClient {
 
   /** Token ids for a string, with special-token text read as its token. */
   async tokenize(content: string): Promise<number[]> {
-    const body = (await this.postJSON("/tokenize", { content, parse_special: true }, 5000)) as { tokens?: number[] };
+    const body = (await this.postJSON("/tokenize", { content, parse_special: true }, 60_000)) as { tokens?: number[] };
     return Array.isArray(body.tokens) ? body.tokens : [];
   }
 

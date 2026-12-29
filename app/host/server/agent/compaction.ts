@@ -63,6 +63,12 @@ function toApiMessage(message: ChatMessage): Record<string, unknown> {
   return { role: message.role, content: message.content };
 }
 
+/** Optional exact numbers the caller already knows, so compaction need not re-measure a huge prompt. */
+export interface CompactionInput {
+  /** Tokens of the last finished request, from the server's own report. */
+  lastPromptTokens?: number | null;
+}
+
 /**
  * Compact a chat that has grown past the configured share of the model context.
  * Keeps the most recent messages and replaces the rest with a summary (or drops them).
@@ -73,12 +79,19 @@ export async function maybeCompact(
   client: BasaltClient | null,
   logger: Logger,
   save: (chat: Chat) => void,
+  input: CompactionInput = {},
 ): Promise<CompactionResult> {
   const settings = config.chat.compaction;
-  const limit = Math.floor((maxContextFor(chat, config) * settings.thresholdPct) / 100);
+  const maxContext = maxContextFor(chat, config);
+  const limit = Math.floor((maxContext * settings.thresholdPct) / 100);
   if (!settings.enabled) return { compacted: false, tokens: 0, limit, removed: 0 };
-  const tokens = await estimatePromptTokens(chat, client, logger);
-  if (tokens < limit) return { compacted: false, tokens, limit, removed: 0 };
+  // Leave room for the answer: an unbounded reasoning turn can fill the rest of the window and come
+  // back empty, which is exactly when compaction is needed most.
+  const reserve = Math.min(65_536, Math.max(8192, Math.ceil(maxContext * 0.12)));
+  const measured = await estimatePromptTokens(chat, client, logger);
+  const tokens =
+    typeof input.lastPromptTokens === "number" && input.lastPromptTokens > 0 ? input.lastPromptTokens : measured;
+  if (tokens + reserve < limit) return { compacted: false, tokens, limit, removed: 0 };
 
   const keep = Math.max(0, Math.min(settings.keepLast, chat.messages.length));
   const old = chat.messages.slice(0, chat.messages.length - keep);
