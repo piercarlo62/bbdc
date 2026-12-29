@@ -13,6 +13,7 @@ Logs/
 
 # Agent workspaces created next to the repository
 Next/
+AgentBridge/
 
 # Workspace clutter from local testing
 coding/
