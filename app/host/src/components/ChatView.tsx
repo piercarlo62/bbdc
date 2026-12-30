@@ -606,7 +606,7 @@ export function ChatView(props: Props) {
   const stats = basalt?.stats ?? null;
   const speed = {
     tps: stats?.tps != null ? `${stats.tps.toFixed(1)} tok/s` : "— tok/s",
-    ppts: stats ? stats.promptTokens.toLocaleString("en-US") : "—",
+    ppts: stats?.prefillTps != null ? stats.prefillTps.toFixed(1) : "—",
   };
 
   const changeFolder = async () => {
@@ -695,8 +695,10 @@ export function ChatView(props: Props) {
             className="chat-pill chat-pill--speed"
             title={
               basalt?.stats
-                ? `Last request: ${basalt.stats.promptTokens.toLocaleString()} prompt tokens · ${basalt.stats.generated.toLocaleString()} generated · ${(basalt.stats.tps ?? 0).toFixed(1)} tok/s`
-                : "Speed of the last request (prompt tokens per second once a model is running)"
+                ? `Last request: ${basalt.stats.promptTokens.toLocaleString()} prompt tokens read at ${
+                    basalt.stats.prefillTps != null ? `${basalt.stats.prefillTps.toFixed(1)} tok/s` : "—"
+                  } · ${basalt.stats.generated.toLocaleString()} generated · ${(basalt.stats.tps ?? 0).toFixed(1)} tok/s`
+                : "Speed of the last request: generation (tok/s) and prompt reading (ppts)"
             }
           >
             <span>{speed.tps}</span>

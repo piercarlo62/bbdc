@@ -296,6 +296,8 @@ export interface BasaltStats {
   tps: number | null;
   /** The server's own time to first token for that request, in milliseconds. */
   ttftMs: number | null;
+  /** Prompt-reading speed of that request in tokens per second (the server's "s1 read" rate). */
+  prefillTps: number | null;
   at: number;
 }
 

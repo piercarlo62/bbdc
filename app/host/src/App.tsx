@@ -101,6 +101,7 @@ export function App() {
   const [streaming, setStreaming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [newWorkspace, setNewWorkspace] = useState("");
   const clientRef = useRef<HostClient | null>(null);
@@ -497,10 +498,18 @@ export function App() {
     clientRef.current?.send({ type: "chat.rename", chatId, title });
   }
 
+  /** Deleting asks first: the webview's window.confirm is not a real, answerable dialog here. */
   function deleteChat(chatId: string) {
-    if (!window.confirm("Delete this chat? This cannot be undone.")) return;
-    clientRef.current?.send({ type: "chat.delete", chatId });
-    if (activeId.current === chatId) {
+    const target = chats.find((entry) => entry.id === chatId);
+    setPendingDelete({ id: chatId, title: target?.title?.trim() || "this chat" });
+  }
+
+  function confirmDeleteChat() {
+    const pending = pendingDelete;
+    setPendingDelete(null);
+    if (!pending) return;
+    clientRef.current?.send({ type: "chat.delete", chatId: pending.id });
+    if (activeId.current === pending.id) {
       activeId.current = null;
       setChat(null);
     }
@@ -886,6 +895,20 @@ export function App() {
             <div className="approval-actions">
               <button onClick={() => setNewChatOpen(false)}>Cancel</button>
               <button className="primary" onClick={() => createChat(newWorkspace)}>Create chat</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {pendingDelete && (
+        <div className="approval-backdrop">
+          <div className="approval-card">
+            <h3>Delete chat?</h3>
+            <p className="hint">
+              “{pendingDelete.title}” and its messages will be removed. This cannot be undone.
+            </p>
+            <div className="approval-actions">
+              <button onClick={() => setPendingDelete(null)}>Cancel</button>
+              <button className="danger" onClick={confirmDeleteChat}>Delete chat</button>
             </div>
           </div>
         </div>

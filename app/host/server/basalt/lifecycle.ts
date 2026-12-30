@@ -34,6 +34,20 @@ export function serverLineLoading(text: string): boolean | null {
   return null;
 }
 
+/** The prefill (prompt reading) figures of a request, as printed while it reads ("s1 read pp=71680/326530 15133t/s 6s"). */
+export function serverPrefillStats(
+  text: string,
+): { promptTokens: number; totalPromptTokens: number; tokensPerSec: number } | null {
+  const match = /\bs1 read\s+pp=(\d+)\/(\d+)\s+([\d.]+)\s*t\/s\b/i.exec(text);
+  if (!match) return null;
+  const tokensPerSec = Number(match[3]);
+  return {
+    promptTokens: Number(match[1]),
+    totalPromptTokens: Number(match[2]),
+    tokensPerSec: Number.isFinite(tokensPerSec) ? tokensPerSec : 0,
+  };
+}
+
 /** The numbers of a finished request, as printed by the server ("s1 done pp=76394/… tg=96 331.6t/s … ttft=0.5s …"). */
 export function serverDoneStats(
   text: string,
@@ -157,6 +171,8 @@ export class BasaltLifecycle {
   private loadInFlight: Promise<{ ok: boolean; error?: string }> | null = null;
   /** Missed health checks in a row, so one slow answer is not announced as a dead server. */
   private healthFailures = 0;
+  /** Prompt-reading speed of the request in flight, from the server's "s1 read" lines. */
+  private lastPrefillTps: number | null = null;
   /** Bounded recovery when the server dies on its own (a crash, not a requested stop). */
   private crashRestarts = 0;
 
@@ -206,9 +222,12 @@ export class BasaltLifecycle {
   private handleServerLine(line: string, level: "info" | "warn"): void {
     const text = line.trim();
     if (text) this.logger.raw(text, level);
+    // Prefill readings arrive while the prompt is read; keep the last one for the finished request.
+    const prefill = serverPrefillStats(text);
+    if (prefill) this.lastPrefillTps = prefill.tokensPerSec;
     const done = serverDoneStats(text);
     if (done) {
-      this.patch({ stats: { ...done, at: Date.now() } });
+      this.patch({ stats: { ...done, prefillTps: this.lastPrefillTps, at: Date.now() } });
       return;
     }
     const loading = serverLineLoading(text);

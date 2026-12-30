@@ -8,6 +8,7 @@ import {
   portListening,
   serverDoneStats,
   serverLineLoading,
+  serverPrefillStats,
 } from "../server/basalt/lifecycle.js";
 import { defaultConfig } from "../server/config.js";
 import type { Logger } from "../server/logger.js";
@@ -84,6 +85,18 @@ describe("Basalt server loading lines", () => {
     expect(serverLineLoading("[server] placed   ram 0.5GiB 4.6s")).toBeNull();
     expect(serverLineLoading("[server] qwen4 kv=int8 ctx=524288")).toBeNull();
     expect(serverLineLoading("")).toBeNull();
+  });
+});
+
+describe("prefill stats", () => {
+  it("reads the prompt-reading rate while the server reads", () => {
+    expect(serverPrefillStats("[server] s1 read  pp=71680/326530 15133t/s 6s")).toEqual({
+      promptTokens: 71680,
+      totalPromptTokens: 326530,
+      tokensPerSec: 15133,
+    });
+    expect(serverPrefillStats("[server] s1 read  pp=149761/326530 14372t/s 12s")).not.toBeNull();
+    expect(serverPrefillStats("[server] s1 done  pp=326530/0c 25.1s 13022t/s")).toBeNull();
   });
 });
 

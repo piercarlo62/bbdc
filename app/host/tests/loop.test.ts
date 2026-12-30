@@ -258,7 +258,7 @@ describe("agent loop against a mock Basalt server", () => {
       sessions: new SessionManager(),
       getClient: () => new BasaltClient(`http://127.0.0.1:${port}`, "", logger),
       getModel: () => "mock",
-      getStats: () => ({ promptTokens: 0, generated: 0, tps: null, ttftMs: 500, at: Date.now() }),
+      getStats: () => ({ promptTokens: 0, generated: 0, tps: null, ttftMs: 500, prefillTps: null, at: Date.now() }),
       emit: () => {},
       askApproval: async () => "allow",
       save: (c) => store.save(c),
