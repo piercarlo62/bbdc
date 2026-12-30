@@ -82,6 +82,8 @@ export function App() {
   const [monitor, setMonitor] = useState<MonitorSnapshot | null>(null);
   const [skillsList, setSkillsList] = useState<Skill[]>([]);
   const [availableTools, setAvailableTools] = useState<string[]>([]);
+  const [availableToolGroups, setAvailableToolGroups] = useState<Array<{ name: string; description?: string | null; tools: string[] }>>([]);
+  const [toolServers, setToolServers] = useState<Array<{ name: string; ready: boolean; tools: number; error: string | null; disabled: boolean }>>([]);
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheck | null>(null);
   const [updateVersions, setUpdateVersions] = useState<UpdateVersions>({ mcv: [], basalt: [] });
@@ -226,6 +228,24 @@ export function App() {
           break;
         case "tools.list":
           setAvailableTools(((msg.tools as Array<{ name: string }>) ?? []).map((tool) => tool.name));
+          setAvailableToolGroups(
+            ((msg.groups as Array<{ name: string; description?: string | null; tools: string[] }>) ?? []).map((group) => ({
+              name: group.name,
+              description: group.description ?? null,
+              tools: group.tools ?? [],
+            })),
+          );
+          setToolServers(
+            ((msg.servers as Array<{ name: string; ready: boolean; tools: number; error: string | null; disabled: boolean }>) ?? []).map(
+              (server) => ({
+                name: server.name,
+                ready: server.ready,
+                tools: server.tools,
+                error: server.error,
+                disabled: server.disabled,
+              }),
+            ),
+          );
           break;
         case "skills.saved":
           setNotice(msg.skill ? `Skill “${(msg.skill as Skill).name}” saved` : null);
@@ -860,6 +880,8 @@ export function App() {
             config={config}
             basalt={basalt}
             availableTools={availableTools}
+            availableToolGroups={availableToolGroups}
+            toolServers={toolServers}
             skillsList={skillsList}
             onSaveSkill={(id, patch) => saveSkill({ id, ...patch })}
             checkpoints={checkpoints}

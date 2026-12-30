@@ -193,14 +193,20 @@ export function triggerMatches(rule: string, text: string): boolean {
 }
 
 /** A skill fires when its name is called out, or when its rule (or legacy triggers) match. */
-export function skillMatches(skill: Skill, text: string): boolean {
+export function skillMatches(skill: Skill, text: string, overrideRule?: string): boolean {
   const needle = text.toLowerCase();
   const name = skill.name.trim().toLowerCase();
   if (name && needle.includes(name)) return true;
-  const rule = (skill.triggerRule ?? "").trim();
+  // A chat's own rule replaces the skill's global rule when it has one.
+  const rule = (overrideRule ?? skill.triggerRule ?? "").trim();
   if (rule) return triggerMatches(rule, text);
   const triggers = (skill.triggers ?? []).map((trigger) => trigger.trim().toLowerCase()).filter(Boolean);
   return triggers.some((trigger) => needle.includes(trigger));
+}
+
+/** Stateless when a matched skill asks for it; a chat's own switch wins over the skill's. */
+export function statelessForSkills(chat: Chat, skills: Skill[]): boolean {
+  return skills.some((skill) => (chat.skillSettings?.[skill.id]?.stateless ?? skill.stateless) === true);
 }
 
 /** The skills usable for this message: chat selection, workspace, enablement and trigger rule. */
@@ -211,7 +217,7 @@ export function skillsForMessage(config: McvConfig, chat: Chat, text: string): S
     if (skill.enabled === false || !skill.body.trim()) return false;
     if (selected && !selected.has(skill.id)) return false;
     if (skill.onlyIn && !samePath(skill.onlyIn, chat.workspace)) return false;
-    return skillMatches(skill, text);
+    return skillMatches(skill, text, chat.skillSettings?.[skill.id]?.rule);
   });
 }
 
@@ -302,7 +308,7 @@ export class AgentLoop {
       const turnSkills = matchedSkills.map((skill) => skill.name);
       for (const name of turnSkills) this.deps.emit(chat.id, { kind: "skill", skill: name });
       // A stateless skill infers from this message only: the request drops everything before it.
-      const stateless = matchedSkills.some((skill) => skill.stateless === true);
+      const stateless = statelessForSkills(chat, matchedSkills);
       let failure: unknown = null;
       try {
         await this.runLoop(chat, client, signal, tracker, turnStartedAt, text, turnSkills, stateless);

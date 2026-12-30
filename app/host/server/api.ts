@@ -18,6 +18,7 @@ import { normalizeConfig, publicConfig } from "./config.js";
 const WRITING_TOOLS = new Set(["shell", "write_file", "edit_file"]);
 import type { BasaltLifecycle } from "./basalt/lifecycle.js";
 import { createToolRegistry, ToolRegistry } from "./agent/tools/index.js";
+import { groupToolsForClient } from "./agent/tools/groups.js";
 import type { AgentLoop } from "./agent/loop.js";
 import type { SessionManager } from "./agent/sessions.js";
 import type { ChatStore } from "./store.js";
@@ -559,12 +560,20 @@ export class ApiServer {
         case "skills.list":
           send(ws, { type: "skills.list", skills: listSkills() });
           return;
-        case "tools.list":
+        case "tools.list": {
+          const tools = this.opts.registry.list().map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            group: tool.group,
+          }));
           send(ws, {
             type: "tools.list",
-            tools: this.opts.registry.list().map((tool) => ({ name: tool.name, description: tool.description })),
+            tools,
+            groups: groupToolsForClient(tools),
+            servers: this.opts.hub?.status() ?? [],
           });
           return;
+        }
         case "skills.save": {
           const saved = msg.id ? updateSkill(String(msg.id), msg.patch ?? {}) : createSkill(msg.patch ?? {});
           send(ws, { type: "skills.list", skills: listSkills() });
@@ -734,6 +743,18 @@ export class ApiServer {
           }
           if (Array.isArray(msg.skills) || msg.skills === null) {
             chat.skills = Array.isArray(msg.skills) ? msg.skills.map(String).filter(Boolean) : undefined;
+          }
+          if (msg.skillSettings && typeof msg.skillSettings === "object") {
+            const next: Record<string, { rule?: string; stateless?: boolean }> = {};
+            for (const [id, value] of Object.entries(
+              msg.skillSettings as Record<string, { rule?: unknown; stateless?: unknown }>,
+            )) {
+              next[String(id)] = {
+                rule: typeof value?.rule === "string" ? value.rule : undefined,
+                stateless: typeof value?.stateless === "boolean" ? value.stateless : undefined,
+              };
+            }
+            chat.skillSettings = next;
           }
           this.opts.store.save(chat);
           send(ws, { type: "chat.get", chat });

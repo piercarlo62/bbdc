@@ -36,6 +36,8 @@ interface Props {
   config: Config | null;
   basalt: BasaltState | null;
   availableTools?: string[];
+  availableToolGroups?: Array<{ name: string; description?: string | null; tools: string[] }>;
+  toolServers?: Array<{ name: string; ready: boolean; tools: number; error: string | null; disabled: boolean }>;
   skillsList?: Skill[];
   onSaveSkill?: (id: string, patch: Partial<Skill>) => void;
   checkpoints: Checkpoint[];
@@ -857,13 +859,17 @@ export function ChatView(props: Props) {
         open={responseOpen}
         chat={chat}
         tools={props.availableTools ?? []}
+        toolGroups={props.availableToolGroups ?? []}
+        toolServers={props.toolServers ?? []}
         skills={props.skillsList ?? []}
         onClose={() => setResponseOpen(false)}
         onSave={(response, selection) => {
-          props.onPatch(chat.id, { response, tools: selection.tools, skills: selection.skills });
-          for (const edit of selection.skillEdits) {
-            props.onSaveSkill?.(edit.id, { triggerRule: edit.triggerRule, stateless: edit.stateless });
-          }
+          props.onPatch(chat.id, {
+            response,
+            tools: selection.tools,
+            skills: selection.skills,
+            skillSettings: selection.skillSettings,
+          });
         }}
       />
     </div>

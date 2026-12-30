@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { TriggerBuilder } from "./TriggerBuilder";
 import type { Skill } from "../types";
 
 function Icon({ d, size = 18 }: { d: string; size?: number }) {
@@ -40,7 +41,7 @@ export function SkillsPage({ skills, workspaces, onSave, onToggle, onDelete, onA
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<Tab>("details");
   const [editing, setEditing] = useState<Skill | null>(null);
-  const [triggers, setTriggers] = useState("");
+  const [triggerRule, setTriggerRule] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<Skill | null>(null);
   const [error, setError] = useState("");
 
@@ -52,14 +53,14 @@ export function SkillsPage({ skills, workspaces, onSave, onToggle, onDelete, onA
   const openNew = () => {
     setTab("details");
     setEditing({ id: "", name: "", description: "", body: "", triggers: [], enabled: true, onlyIn: null, source: "created", createdAt: 0, updatedAt: 0 });
-    setTriggers("");
+    setTriggerRule("");
     setError("");
   };
 
   const openEditor = (skill: Skill) => {
     setTab("details");
     setEditing({ ...skill });
-    setTriggers(skill.triggers.join(", "));
+    setTriggerRule(skill.triggerRule ?? (skill.triggers.length ? skill.triggers.join(" OR ") : ""));
     setError("");
   };
 
@@ -70,7 +71,8 @@ export function SkillsPage({ skills, workspaces, onSave, onToggle, onDelete, onA
       name: editing.name.trim(),
       description: editing.description.trim(),
       body: editing.body,
-      triggers: triggers.split(",").map((value) => value.trim()).filter(Boolean),
+      triggerRule: triggerRule.trim(),
+      triggers: triggerRule.trim() ? [] : editing.triggers,
       enabled: editing.enabled,
       onlyIn: editing.onlyIn,
     });
@@ -229,11 +231,11 @@ export function SkillsPage({ skills, workspaces, onSave, onToggle, onDelete, onA
                         ))}
                       </select>
                     </div>
-                    <label className="field">
-                      <span>Trigger phrases</span>
-                      <textarea rows={2} value={triggers} placeholder="review this, check my code" onChange={(event) => setTriggers(event.target.value)} />
-                      <small className="hint">Separate phrases with commas.</small>
-                    </label>
+                    <div className="field">
+                      <span>Trigger rule</span>
+                      <TriggerBuilder value={triggerRule} onChange={setTriggerRule} />
+                      <small className="hint">Terms joined by AND or OR; naming the skill always triggers it too.</small>
+                    </div>
                   </div>
                 </div>
               ) : (

@@ -242,6 +242,16 @@ textarea { resize: vertical; }
 .skill-config { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 .skill-config__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .skill-config__rule { width: 100%; }
+.trigger-builder { display: flex; flex-direction: column; gap: 6px; }
+.trigger-builder__mode { display: flex; flex-direction: column; gap: 4px; }
+.trigger-builder__row { display: flex; gap: 6px; align-items: center; }
+.trigger-builder__row input { flex: 1; }
+.trigger-builder__remove, .trigger-builder__add { flex: 0 0 auto; }
+.trigger-builder--disabled { opacity: 0.7; }
+.tool-group { display: flex; flex-direction: column; gap: 2px; }
+.tool-group__name { font-size: 13px; }
+.tool-group__members { font-size: 11px; }
+.hint.warn { color: var(--accent); }
 .stack { display: flex; flex-direction: column; gap: 14px; }
 .sampling-field { display: flex; flex-direction: column; gap: 6px; }
 .sampling-field__head { display: flex; align-items: center; justify-content: space-between; }

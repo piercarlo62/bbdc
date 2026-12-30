@@ -8,7 +8,7 @@ import { createSkill, deleteSkill } from "../server/skills.js";
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-skills-"));
 process.env.MCV_DATA_DIR = dataDir;
 
-import { AgentLoop, skillMatches, skillsForMessage, systemPrompt, triggerMatches } from "../server/agent/loop.js";
+import { AgentLoop, skillMatches, skillsForMessage, statelessForSkills, systemPrompt, triggerMatches } from "../server/agent/loop.js";
 import { defaultConfig } from "../server/config.js";
 import { SessionManager } from "../server/agent/sessions.js";
 import { createToolRegistry } from "../server/agent/tools/index.js";
@@ -185,5 +185,27 @@ describe("skill trigger rules", () => {
     expect(all).toEqual(expect.arrayContaining(["First", "Second"]));
     deleteSkill(first.id);
     deleteSkill(second.id);
+  });
+});
+
+describe("chat-level skill overrides", () => {
+  it("lets the chat rule replace the skill rule", () => {
+    const skill = makeSkill({ name: "Overridable", triggerRule: "alpha" });
+    const scoped = { ...chat, skillSettings: { [skill.id]: { rule: "beta" } } } as Chat;
+    expect(skillMatches(skill, "beta please", scoped.skillSettings?.[skill.id]?.rule)).toBe(true);
+    expect(skillMatches(skill, "alpha please", scoped.skillSettings?.[skill.id]?.rule)).toBe(false);
+    expect(skillMatches(skill, "alpha please")).toBe(true);
+    deleteSkill(skill.id);
+  });
+
+  it("lets the chat switch override the stateless flag", () => {
+    const stateless = makeSkill({ name: "Quiet", triggerRule: "x", stateless: true });
+    const stateful = makeSkill({ name: "Loud", triggerRule: "y", stateless: false });
+    const quiet = { ...chat, skillSettings: { [stateless.id]: { stateless: false } } } as Chat;
+    expect(statelessForSkills(chat, [stateless])).toBe(true);
+    expect(statelessForSkills(quiet, [stateless])).toBe(false);
+    expect(statelessForSkills(chat, [stateful])).toBe(false);
+    deleteSkill(stateless.id);
+    deleteSkill(stateful.id);
   });
 });

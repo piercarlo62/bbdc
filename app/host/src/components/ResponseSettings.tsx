@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Chat, ChatResponseSettings, Skill } from "../types";
+import { TriggerBuilder } from "./TriggerBuilder";
 
 const DEFAULTS: Required<ChatResponseSettings> = {
   temperature: 0.6,
@@ -12,12 +13,20 @@ const DEFAULTS: Required<ChatResponseSettings> = {
 
 type Tab = "sampling" | "advanced" | "tools" | "skills";
 
+/** One skill's chat-level overrides: a custom trigger rule and the stateless switch. */
+interface SkillOverride {
+  useRule: boolean;
+  rule: string;
+  stateless: -1 | 0 | 1;
+}
+
 export interface ChatSelection {
   /** Tool names for this chat; an empty array means every registered tool. */
   tools: string[];
   /** Skill ids for this chat; an empty array means every globally enabled skill. */
   skills: string[];
-  skillEdits: Array<{ id: string; triggerRule: string; stateless: boolean }>;
+  /** Per-skill overrides stored on the chat. */
+  skillSettings: Record<string, { rule?: string; stateless?: boolean }>;
 }
 
 interface Props {
@@ -25,6 +34,10 @@ interface Props {
   chat: Chat;
   /** Every tool currently registered in the host. */
   tools?: string[];
+  /** Tools grouped the way the UI shows them, for example one Playwright entry. */
+  toolGroups?: Array<{ name: string; description?: string | null; tools: string[] }>;
+  /** Configured MCP servers and whether they are running, so a missing group can be explained. */
+  toolServers?: Array<{ name: string; ready: boolean; tools: number; error: string | null; disabled: boolean }>;
   /** Every skill known to the app; only enabled ones can be chosen. */
   skills?: Skill[];
   onClose: () => void;
@@ -62,14 +75,14 @@ function Slider({
   );
 }
 
-export function ResponseSettings({ open, chat, tools = [], skills = [], onClose, onSave }: Props) {
+export function ResponseSettings({ open, chat, tools = [], toolGroups = [], toolServers = [], skills = [], onClose, onSave }: Props) {
   const [tab, setTab] = useState<Tab>("sampling");
   const [local, setLocal] = useState<ChatResponseSettings>({});
   const [allTools, setAllTools] = useState(true);
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
   const [allSkills, setAllSkills] = useState(true);
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
-  const [skillDraft, setSkillDraft] = useState<Record<string, { triggerRule: string; stateless: boolean }>>({});
+  const [overrides, setOverrides] = useState<Record<string, SkillOverride>>({});
 
   const enabledSkills = skills.filter((skill) => skill.enabled && skill.body.trim());
 
@@ -81,13 +94,18 @@ export function ResponseSettings({ open, chat, tools = [], skills = [], onClose,
     setSelectedTools(chat.tools ?? []);
     setAllSkills(!(chat.skills && chat.skills.length));
     setSelectedSkills(chat.skills ?? []);
-    const drafts: Record<string, { triggerRule: string; stateless: boolean }> = {};
+    const next: Record<string, SkillOverride> = {};
     for (const skill of enabledSkills) {
-      drafts[skill.id] = { triggerRule: skill.triggerRule ?? "", stateless: skill.stateless ?? false };
+      const stored = chat.skillSettings?.[skill.id];
+      next[skill.id] = {
+        useRule: typeof stored?.rule === "string" && stored.rule.trim() !== "",
+        rule: stored?.rule ?? "",
+        stateless: stored?.stateless === true ? 1 : stored?.stateless === false ? 0 : -1,
+      };
     }
-    setSkillDraft(drafts);
+    setOverrides(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, chat.id, chat.response, chat.tools, chat.skills, skills]);
+  }, [open, chat.id, chat.response, chat.tools, chat.skills, chat.skillSettings, skills]);
 
   if (!open) return null;
 
@@ -107,22 +125,29 @@ export function ResponseSettings({ open, chat, tools = [], skills = [], onClose,
 
   const toolsSelection = allTools ? [] : selectedTools;
   const skillsSelection = allSkills ? [] : selectedSkills;
-  const skillEdits = enabledSkills
-    .map((skill) => {
-      const draft = skillDraft[skill.id];
-      if (!draft) return null;
-      const triggerRule = draft.triggerRule.trim();
-      const stateless = draft.stateless;
-      if (triggerRule === (skill.triggerRule ?? "") && stateless === (skill.stateless ?? false)) return null;
-      return { id: skill.id, triggerRule, stateless };
-    })
-    .filter((edit): edit is { id: string; triggerRule: string; stateless: boolean } => edit !== null);
+  const skillSettings: ChatSelection["skillSettings"] = {};
+  for (const skill of enabledSkills) {
+    const override = overrides[skill.id];
+    if (!override) continue;
+    const entry: { rule?: string; stateless?: boolean } = {};
+    if (override.useRule) {
+      const rule = override.rule.trim();
+      if (rule) entry.rule = rule;
+    }
+    if (override.stateless === 1) entry.stateless = true;
+    if (override.stateless === 0) entry.stateless = false;
+    if (entry.rule !== undefined || entry.stateless !== undefined) skillSettings[skill.id] = entry;
+  }
+
+  const toolsChanged = JSON.stringify(toolsSelection) !== JSON.stringify(chat.tools ?? []);
+  const skillsChanged = JSON.stringify(skillsSelection) !== JSON.stringify(chat.skills ?? []);
+  const settingsChanged = JSON.stringify(skillSettings) !== JSON.stringify(chat.skillSettings ?? {});
 
   const dirty =
     JSON.stringify(local) !== JSON.stringify(chat.response ?? {}) ||
-    JSON.stringify(toolsSelection) !== JSON.stringify(chat.tools ?? []) ||
-    JSON.stringify(skillsSelection) !== JSON.stringify(chat.skills ?? []) ||
-    skillEdits.length > 0;
+    toolsChanged ||
+    skillsChanged ||
+    settingsChanged;
 
   const set = (key: keyof ChatResponseSettings, setting: number | boolean) => setLocal((current) => ({ ...current, [key]: setting }));
 
@@ -132,20 +157,28 @@ export function ResponseSettings({ open, chat, tools = [], skills = [], onClose,
     setSelectedTools([]);
     setAllSkills(true);
     setSelectedSkills([]);
-    const drafts: Record<string, { triggerRule: string; stateless: boolean }> = {};
+    const next: Record<string, SkillOverride> = {};
     for (const skill of enabledSkills) {
-      drafts[skill.id] = { triggerRule: skill.triggerRule ?? "", stateless: skill.stateless ?? false };
+      next[skill.id] = { useRule: false, rule: "", stateless: -1 };
     }
-    setSkillDraft(drafts);
+    setOverrides(next);
   };
 
   const save = () => {
-    onSave({ ...DEFAULTS, ...local }, { tools: toolsSelection, skills: skillsSelection, skillEdits });
+    onSave({ ...DEFAULTS, ...local }, { tools: toolsSelection, skills: skillsSelection, skillSettings });
     onClose();
   };
 
   const toggle = (list: string[], setList: (next: string[]) => void, value: string) =>
     setList(list.includes(value) ? list.filter((entry) => entry !== value) : [...list, value]);
+
+  const toggleGroup = (group: { tools: string[] }, checked: boolean) => {
+    setSelectedTools((current) => {
+      const members = new Set(group.tools);
+      const kept = current.filter((name) => !members.has(name));
+      return checked ? [...kept, ...group.tools] : kept;
+    });
+  };
 
   return (
     <div className="dialog-layer" role="presentation">
@@ -201,7 +234,7 @@ export function ResponseSettings({ open, chat, tools = [], skills = [], onClose,
             <div className="stack">
               <p className="hint">
                 This chat can use {toolsSelection.length === 0 ? `all ${tools.length} registered tools` : `${toolsSelection.length} of ${tools.length} tools`}.
-                With no selection every registered tool is offered to the model; a selection hides the others from this chat completely.
+                Tools are grouped as they appear to you — an MCP server such as Playwright is one entry.
               </p>
               <label className="check-row">
                 <input type="checkbox" checked={allTools} onChange={(event) => setAllTools(event.target.checked)} />
@@ -209,15 +242,44 @@ export function ResponseSettings({ open, chat, tools = [], skills = [], onClose,
               </label>
               {!allTools && (
                 <div className="check-grid">
-                  {tools.map((name) => (
-                    <label key={name} className="check-row">
-                      <input
-                        type="checkbox"
-                        checked={selectedTools.includes(name)}
-                        onChange={() => toggle(selectedTools, setSelectedTools, name)}
-                      />
-                      {name}
-                    </label>
+                  {toolGroups.map((group) => {
+                    const selected = group.tools.every((name) => selectedTools.includes(name));
+                    const partial = !selected && group.tools.some((name) => selectedTools.includes(name));
+                    return (
+                      <label key={group.name} className="tool-group">
+                        <span className="check-row">
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            ref={(input) => {
+                              if (input) input.indeterminate = partial;
+                            }}
+                            onChange={(event) => toggleGroup(group, event.target.checked)}
+                          />
+                          <span className="tool-group__name">
+                            {group.name}
+                            {group.tools.length > 1 ? ` (${group.tools.length} tools)` : ""}
+                          </span>
+                        </span>
+                        <span className="hint tool-group__members">{group.tools.slice(0, 4).join(", ")}{group.tools.length > 4 ? "…" : ""}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              {toolServers.length > 0 && (
+                <div className="stack">
+                  <p className="hint">MCP servers</p>
+                  {toolServers.map((server) => (
+                    <p
+                      key={server.name}
+                      className={server.ready ? "hint" : "hint warn"}
+                      title={server.error ?? undefined}
+                    >
+                      {server.name}:{" "}
+                      {server.disabled ? "disabled" : server.ready ? `${server.tools} tools connected` : "not connected"}
+                      {server.error ? ` — ${server.error}` : ""}
+                    </p>
                   ))}
                 </div>
               )}
@@ -228,8 +290,8 @@ export function ResponseSettings({ open, chat, tools = [], skills = [], onClose,
             <div className="stack">
               <p className="hint">
                 This chat can use {skillsSelection.length === 0 ? `all ${enabledSkills.length} enabled skills` : `${skillsSelection.length} of ${enabledSkills.length} enabled skills`}.
-                A skill fires when its rule matches the message, or when its name is called out. Rules use AND / OR, parentheses and quoted phrases, for example
-                <code>spelling AND "email"</code>. Stateless skills answer from the current message alone, without the chat history.
+                A chat's own trigger rule replaces the skill's global rule; Stateless answers from the current
+                message alone instead of the chat history.
               </p>
               <label className="check-row">
                 <input type="checkbox" checked={allSkills} onChange={(event) => setAllSkills(event.target.checked)} />
@@ -238,7 +300,7 @@ export function ResponseSettings({ open, chat, tools = [], skills = [], onClose,
               <div className="stack">
                 {enabledSkills.map((skill) => {
                   const included = allSkills || selectedSkills.includes(skill.id);
-                  const draft = skillDraft[skill.id] ?? { triggerRule: "", stateless: false };
+                  const override = overrides[skill.id] ?? { useRule: false, rule: "", stateless: -1 as const };
                   return (
                     <div key={skill.id} className="skill-config">
                       <div className="skill-config__head">
@@ -251,34 +313,49 @@ export function ResponseSettings({ open, chat, tools = [], skills = [], onClose,
                           />
                           {skill.name}
                         </label>
-                        <label className="check-row">
-                          <input
-                            type="checkbox"
-                            checked={draft.stateless}
-                            disabled={!included}
-                            onChange={(event) =>
-                              setSkillDraft((current) => ({
-                                ...current,
-                                [skill.id]: { ...draft, stateless: event.target.checked },
-                              }))
-                            }
-                          />
-                          Stateless
-                        </label>
                       </div>
-                      <input
-                        type="text"
-                        className="skill-config__rule"
-                        placeholder='Trigger rule, e.g. spelling AND "email"'
-                        value={draft.triggerRule}
-                        disabled={!included}
-                        onChange={(event) =>
-                          setSkillDraft((current) => ({
+                      <label className="check-row">
+                        <input
+                          type="checkbox"
+                          checked={override.useRule}
+                          disabled={!included}
+                          onChange={(event) =>
+                            setOverrides((current) => ({
+                              ...current,
+                              [skill.id]: { ...override, useRule: event.target.checked },
+                            }))
+                          }
+                        />
+                        Override the skill's trigger rule
+                      </label>
+                      <TriggerBuilder
+                        value={override.useRule ? override.rule : skill.triggerRule ?? ""}
+                        disabled={!included || !override.useRule}
+                        onChange={(rule) =>
+                          setOverrides((current) => ({
                             ...current,
-                            [skill.id]: { ...draft, triggerRule: event.target.value },
+                            [skill.id]: { ...override, rule },
                           }))
                         }
                       />
+                      <label className="field">
+                        <span>Stateless</span>
+                        <select
+                          value={String(override.stateless)}
+                          disabled={!included}
+                          onChange={(event) =>
+                            setOverrides((current) => ({
+                              ...current,
+                              [skill.id]: { ...override, stateless: Number(event.target.value) as -1 | 0 | 1 },
+                            }))
+                          }
+                        >
+                          <option value="-1">Follow the skill</option>
+                          <option value="1">Always on</option>
+                          <option value="0">Always off</option>
+                        </select>
+                        <small className="hint">On: answer from the current message alone, without the chat history.</small>
+                      </label>
                     </div>
                   );
                 })}

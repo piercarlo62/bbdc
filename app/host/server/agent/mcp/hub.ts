@@ -44,6 +44,8 @@ class McpClient {
   constructor(private transport: Transport) {}
 
   async initialize(): Promise<unknown> {
+    // A first run can spend tens of seconds resolving the package (npx downloading it), and a busy
+    // machine can make a healthy server look dead; give the handshake room before giving up.
     const result = await this.transport.request(
       "initialize",
       {
@@ -51,7 +53,7 @@ class McpClient {
         capabilities: {},
         clientInfo: { name: "mcv", version: "0.1.0" },
       },
-      30_000,
+      90_000,
     );
     this.transport.notify("notifications/initialized", {});
     return result;
@@ -149,38 +151,47 @@ export class McpHub {
     const config = this.getConfig().mcpServers[name] as McpServerConfig | undefined;
     if (!config || config.disabled) throw new Error(`mcp server ${name} is not configured`);
 
-    let transport: Transport;
-    if ("url" in config && config.url) {
-      transport = new HttpTransport(config.url, config.headers ?? {}, this.logger);
-    } else if ("command" in config && config.command) {
-      const stdio = new StdioTransport(
-        {
-          command: config.command,
-          args: config.args ?? [],
-          env: config.env,
-          cwd: config.cwd,
-        },
-        this.logger,
-      );
-      await stdio.start();
-      transport = stdio;
-    } else {
-      throw new Error(`mcp server ${name} has neither a command nor a url`);
-    }
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let transport: Transport | null = null;
+      try {
+        if ("url" in config && config.url) {
+          transport = new HttpTransport(config.url, config.headers ?? {}, this.logger);
+        } else if ("command" in config && config.command) {
+          const stdio = new StdioTransport(
+            {
+              command: config.command,
+              args: config.args ?? [],
+              env: config.env,
+              cwd: config.cwd,
+            },
+            this.logger,
+          );
+          await stdio.start();
+          transport = stdio;
+        } else {
+          throw new Error(`mcp server ${name} has neither a command nor a url`);
+        }
 
-    const client = new McpClient(transport);
-    try {
-      await client.initialize();
-      const tools = await client.listTools();
-      const entry: Entry = { name, transport, client, tools };
-      this.entries.set(name, entry);
-      this.errors.delete(name);
-      this.rebuildCache();
-      return entry;
-    } catch (e) {
-      await transport.close().catch(() => {});
-      throw e;
+        const client = new McpClient(transport);
+        await client.initialize();
+        const tools = await client.listTools();
+        const entry: Entry = { name, transport, client, tools };
+        this.entries.set(name, entry);
+        this.errors.delete(name);
+        this.rebuildCache();
+        return entry;
+      } catch (e) {
+        await transport?.close().catch(() => {});
+        lastError = e;
+        if (attempt === 0) {
+          const message = e instanceof Error ? e.message : String(e);
+          this.logger.info(`mcp ${name}: first start attempt failed (${message}); trying once more`);
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
     }
+    throw lastError;
   }
 
   async call(

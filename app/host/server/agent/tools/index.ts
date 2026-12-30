@@ -86,7 +86,9 @@ export function applyTools(
       description: withServerNote(config.mcpServers[entry.server]?.description, entry.description || entry.tool, entry.server),
       parameters: entry.parameters as Tool["parameters"],
       readOnlyHint: false,
-      group: "mcp",
+      // Group by the server's own name, so the settings list shows Playwright/VectorCraft/PdfCraft
+      // as one entry each instead of a single generic "mcp" bucket.
+      group: entry.server,
       classify: () => ({ readOnly: false, reason: `mcp ${entry.server}/${entry.tool}` }),
       run: (args, ctx) => hub.call(entry.server, entry.tool, args, 120_000, ctx.signal),
     })),

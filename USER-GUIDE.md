@@ -108,7 +108,9 @@ Every turn is checkpointed in a private git repository for that chat (`%APPDATA%
   but not part of this build yet — they show as unavailable.)
 - **Web browser**: drives a Playwright/browser MCP server when one is configured.
 - **MCP servers**: add a stdio or HTTP server, describe it in *What it does* (the model reads that to pick
-  the right tool), edit it, switch it on or off, and remove it. Servers start with the app.
+  the right tool), edit it, switch it on or off, and remove it. Servers start with the app and appear in the
+  tool list as one entry per server (for example Playwright, not its 21 tools); the chat's Tools tab shows
+  each server's state, including why one is not connected.
 - **Your own tools**: instruction tools answer with a fixed block of text; command tools run a shell command
   and receive the model's text in the `MCV_INPUT` variable.
 - **Blocked folders**: paths the assistant may never read or write, in any mode.

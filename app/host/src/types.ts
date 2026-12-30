@@ -310,6 +310,8 @@ export interface Chat {
   skills?: string[];
   /** Tool names available to this chat; empty or missing means every registered tool. */
   tools?: string[];
+  /** Per-skill overrides for this chat: a custom trigger rule and/or the stateless switch. */
+  skillSettings?: Record<string, { rule?: string; stateless?: boolean }>;
   createdAt: number;
   updatedAt: number;
 }
