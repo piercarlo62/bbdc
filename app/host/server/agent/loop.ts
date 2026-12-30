@@ -15,6 +15,7 @@ import type {
   ToolResult,
 } from "../types.js";
 import type { Logger } from "../logger.js";
+import { BasaltError } from "../basalt/client.js";
 import type { BasaltClient } from "../basalt/client.js";
 import type { ToolContext, ToolRegistry } from "./tools/registry.js";
 import type { SessionManager } from "./sessions.js";
@@ -24,7 +25,7 @@ import { cap } from "./tools/process.js";
 import { mergeDeliverables, WorkspaceTracker } from "./deliverables.js";
 import { newId } from "../store.js";
 import { SseAssembler, extractToolMarkup, parseSseBuffer } from "./sse.js";
-import { maybeCompact } from "./compaction.js";
+import { maybeCompact, type CompactionInput, type CompactionResult } from "./compaction.js";
 
 export const MAX_ROUNDS = 100;
 
@@ -52,6 +53,8 @@ export interface LoopDeps {
   maybeCheckpoint?: (chat: Chat, label: string) => Promise<void>;
   /** The server's last finished-request figures, used for the message's TTFT. */
   getStats?: () => BasaltStats | null;
+  /** The last health payload, which carries the engine's real context capacity. */
+  getHealth?: () => Record<string, unknown> | null;
 }
 
 interface Streamed {
@@ -60,6 +63,7 @@ interface Streamed {
   calls: ToolCall[];
   finish: string | null;
   timings: Record<string, unknown> | null;
+  usage: { promptTokens: number | null; completionTokens: number | null } | null;
   localTtftMs: number | null;
   deadMarkup: boolean;
 }
@@ -192,7 +196,15 @@ export class AgentLoop {
         this.deps.logger.warn(`checkpoint failed: ${e instanceof Error ? e.message : String(e)}`);
       }
       try {
-        await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save, this.compactionHint());
+        const compaction = await maybeCompact(
+          chat,
+          this.deps.config,
+          client,
+          this.deps.logger,
+          this.deps.save,
+          await this.compactionInput(chat, text, client),
+        );
+        this.reportCompaction(chat.id, compaction);
       } catch (e) {
         this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -200,14 +212,41 @@ export class AgentLoop {
       // Which saved skills apply is known before the first token: announce them while the answer streams.
       const turnSkills = skillsForMessage(this.deps.config, chat, text).map((skill) => skill.name);
       for (const name of turnSkills) this.deps.emit(chat.id, { kind: "skill", skill: name });
+      let failure: unknown = null;
       try {
         await this.runLoop(chat, client, signal, tracker, turnStartedAt, text, turnSkills);
       } catch (e) {
-        if (!signal.aborted) {
-          const message = e instanceof Error ? e.message : String(e);
-          this.deps.logger.error(`turn failed: ${message}`);
-          this.deps.emit(chat.id, { kind: "error", message });
+        failure = e;
+      }
+      if (failure !== null && !signal.aborted && this.isContextOverflow(failure) && this.deps.config.chat.compaction.enabled) {
+        // The engine refused the prompt: compact this chat and try once more rather than losing the turn.
+        try {
+          const result = await maybeCompact(
+            chat,
+            this.deps.config,
+            client,
+            this.deps.logger,
+            this.deps.save,
+            { ...(await this.compactionInput(chat, text, client)), force: true },
+          );
+          this.reportCompaction(chat.id, result);
+          if (result.compacted) {
+            this.deps.emit(chat.id, { kind: "compaction", message: "Context overflow: compacted the chat and retrying" });
+            failure = null;
+            try {
+              await this.runLoop(chat, client, signal, tracker, turnStartedAt, text, turnSkills);
+            } catch (e) {
+              failure = e;
+            }
+          }
+        } catch (e) {
+          this.deps.logger.warn(`overflow compaction failed: ${e instanceof Error ? e.message : String(e)}`);
         }
+      }
+      if (failure !== null && !signal.aborted) {
+        const message = failure instanceof Error ? failure.message : String(failure);
+        this.deps.logger.error(`turn failed: ${message}`);
+        this.deps.emit(chat.id, { kind: "error", message });
       }
     } finally {
       session.busy = false;
@@ -290,10 +329,52 @@ export class AgentLoop {
     return { role: message.role, content: message.content };
   }
 
-  /** The server's own token count for the last finished request: compaction's most reliable signal. */
-  private compactionHint(): { lastPromptTokens: number | null } {
+  /** Token counts this chat's own requests reported, so compaction measures the chat, not the process. */
+  private lastPromptTokens = new Map<string, number>();
+
+  /** Everything compaction needs to decide, measured for this chat and this model. */
+  private async compactionInput(chat: Chat, text: string, client: BasaltClient): Promise<CompactionInput> {
+    let overheadTokens: number | null = null;
+    try {
+      // The fixed part of every request: system prompt, skills and the full tool schemas. Tool
+      // schemas alone can be tens of thousands of tokens, so measuring without them under-counts.
+      const tools = chat.useTools && chat.mode !== "chat" ? JSON.stringify(this.deps.registry.schemas()) : "";
+      const prompt = `${systemPrompt(chat, this.deps.config, this.deps.registry.list().map((tool) => tool.name), text)}\n${tools}`;
+      overheadTokens = (await client.tokenize(prompt)).length;
+    } catch {
+      overheadTokens = null;
+    }
     const stats = this.deps.getStats?.();
-    return { lastPromptTokens: typeof stats?.promptTokens === "number" ? stats.promptTokens : null };
+    const health = this.deps.getHealth?.() ?? null;
+    const engine =
+      (typeof health?.max_context === "number" && health.max_context > 0
+        ? health.max_context
+        : undefined) ??
+      (health?.engine as Record<string, unknown> | undefined)?.max_context;
+    return {
+      lastPromptTokens: this.lastPromptTokens.get(chat.id) ?? null,
+      globalPromptTokens: typeof stats?.promptTokens === "number" ? stats.promptTokens : null,
+      overheadTokens,
+      engineMaxContext: typeof engine === "number" && engine > 0 ? engine : null,
+    };
+  }
+
+  /** Engine refusals that mean the prompt no longer fits the window. */
+  private isContextOverflow(error: unknown): boolean {
+    const body = error instanceof BasaltError ? error.body : "";
+    const text = `${error instanceof Error ? error.message : String(error)} ${body}`.toLowerCase();
+    return /context|too long|maximum|token|length/.test(text);
+  }
+
+  /** Tell the UI that history was replaced, and log the reasons it was not. */
+  private reportCompaction(chatId: string, result: CompactionResult): void {
+    if (result.compacted) {
+      this.deps.emit(chatId, { kind: "compaction", message: `Compacted ${result.removed} earlier messages` });
+      return;
+    }
+    if (result.reason && result.reason !== "under threshold" && result.reason !== "compaction is disabled") {
+      this.deps.logger.info(`compaction skipped: ${result.reason}`);
+    }
   }
 
   private async runLoop(
@@ -317,7 +398,15 @@ export class AgentLoop {
       // A very long turn can outgrow the context on its own, so compact inside the loop too.
       if (round > 0 && this.deps.config.chat.compaction.enabled) {
         try {
-          await maybeCompact(chat, this.deps.config, client, this.deps.logger, this.deps.save, this.compactionHint());
+          const compaction = await maybeCompact(
+            chat,
+            this.deps.config,
+            client,
+            this.deps.logger,
+            this.deps.save,
+            await this.compactionInput(chat, text, client),
+          );
+          this.reportCompaction(chat.id, compaction);
         } catch (e) {
           this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -364,6 +453,8 @@ export class AgentLoop {
       });
       const assembled = await this.consume(res, chat, signal);
       if (signal.aborted) return;
+      // This request's own token count: the number the next compaction will trust.
+      if (assembled.usage?.promptTokens) this.lastPromptTokens.set(chat.id, assembled.usage.promptTokens);
       // A model that writes its tool call as text instead of a native tool_call gets parsed here,
       // so a long run does not stop on "your tool call was not parsed".
       const markup = extractToolMarkup(assembled.content);
@@ -493,7 +584,16 @@ export class AgentLoop {
     // the request has not arrived yet (and the engine's prompt_ms only covers uncached tokens).
     let localTtftMs: number | null = null;
     if (!res.body) {
-      return { content: "", reasoning: "", calls: [], finish: null, timings: null, localTtftMs, deadMarkup: false };
+      return {
+        content: "",
+        reasoning: "",
+        calls: [],
+        finish: null,
+        timings: null,
+        usage: null,
+        localTtftMs,
+        deadMarkup: false,
+      };
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();

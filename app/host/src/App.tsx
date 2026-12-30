@@ -383,6 +383,9 @@ export function App() {
       case "delta":
         setDraft((d) => ({ ...(d ?? { content: "", reasoning: "" }), content: (d?.content ?? "") + (ev.text ?? "") }));
         break;
+      case "compaction":
+        setNotice(ev.message ?? "History compacted");
+        break;
       case "skill":
         if (ev.skill) {
           setDraft((d) => {

@@ -7,6 +7,8 @@ export interface Assembled {
   finish: string | null;
   /** The engine's own timing figures, sent on the finish chunk (`timings.prompt_ms` is its time to first token). */
   timings: Record<string, unknown> | null;
+  /** Token counts of this request, when the server reports them. */
+  usage: { promptTokens: number | null; completionTokens: number | null } | null;
   /** The answer carried tool-call markup Basalt could not parse (a dead tail). */
   deadMarkup: boolean;
 }
@@ -18,6 +20,7 @@ export class SseAssembler {
   private reasoning = "";
   private finish: string | null = null;
   private timings: Record<string, unknown> | null = null;
+  private usage: { promptTokens: number | null; completionTokens: number | null } | null = null;
 
   push(chunk: unknown): AgentEvent[] {
     const events: AgentEvent[] = [];
@@ -25,6 +28,12 @@ export class SseAssembler {
     // The finish chunk carries the engine's timings beside an empty delta.
     if (whole.timings && typeof whole.timings === "object") {
       this.timings = whole.timings as Record<string, unknown>;
+    }
+    const usage = whole.usage as Record<string, unknown> | undefined;
+    if (usage && typeof usage === "object") {
+      const promptTokens = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : null;
+      const completionTokens = typeof usage.completion_tokens === "number" ? usage.completion_tokens : null;
+      if (promptTokens !== null || completionTokens !== null) this.usage = { promptTokens, completionTokens };
     }
     const choice = (whole.choices as Array<Record<string, unknown>> | undefined)?.[0];
     if (!choice) return events;
@@ -75,6 +84,7 @@ export class SseAssembler {
       calls,
       finish: this.finish,
       timings: this.timings,
+      usage: this.usage,
       deadMarkup,
     };
   }

@@ -191,6 +191,7 @@ export type AgentEvent =
   | { kind: "reasoning"; text: string }
   | { kind: "delta"; text: string }
   | { kind: "skill"; skill: string }
+  | { kind: "compaction"; message: string }
   | { kind: "tool_start"; call: ToolCall }
   | { kind: "tool_args"; call: ToolCall; text: string }
   | { kind: "tool_call"; call: ToolCall }

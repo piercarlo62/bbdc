@@ -111,8 +111,17 @@ export function runProcess(command: string, args: string[], options: RunOptions 
   });
 }
 
+/**
+ * Keep the head and the tail of long output: the end usually holds the result, the diff tail or the
+ * error, which is exactly what a later summary needs. The middle is what goes.
+ */
 export function cap(text: string, limit = 20_000): { text: string; capped: boolean } {
   if (text.length <= limit) return { text, capped: false };
-  const kept = text.slice(0, limit);
-  return { text: kept + `\n… [output capped at ${limit} characters]`, capped: true };
+  const head = Math.ceil(limit * 0.6);
+  const tail = Math.floor(limit * 0.4);
+  const omitted = text.length - head - tail;
+  return {
+    text: `${text.slice(0, head)}\n… [output truncated: ${omitted} characters omitted] …\n${text.slice(-tail)}`,
+    capped: true,
+  };
 }

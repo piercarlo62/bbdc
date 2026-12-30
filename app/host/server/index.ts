@@ -56,6 +56,7 @@ const loop = new AgentLoop({
   sessions,
   getClient: () => lifecycle.getClient(),
   getStats: () => lifecycle.getState().stats,
+  getHealth: () => lifecycle.getState().health,
   getModel: () => lifecycle.getState().model ?? config.models[0]?.alias ?? "",
   emit: (chatId, event) => broadcast({ type: "chat.event", chatId, event }),
   askApproval: (req, signal) => requestApproval(req, signal),
