@@ -12,6 +12,7 @@ import type {
   Config,
   Deliverable,
   PreviewArtifact,
+  Skill,
   StoredAttachment,
   ToolCard,
 } from "../types";
@@ -34,6 +35,9 @@ interface Props {
   streaming: boolean;
   config: Config | null;
   basalt: BasaltState | null;
+  availableTools?: string[];
+  skillsList?: Skill[];
+  onSaveSkill?: (id: string, patch: Partial<Skill>) => void;
   checkpoints: Checkpoint[];
   checkpointStatus: CheckpointStatus | null;
   onSend: (text: string, attachments: PendingAttachment[]) => void;
@@ -852,8 +856,15 @@ export function ChatView(props: Props) {
       <ResponseSettings
         open={responseOpen}
         chat={chat}
+        tools={props.availableTools ?? []}
+        skills={props.skillsList ?? []}
         onClose={() => setResponseOpen(false)}
-        onSave={(response) => props.onPatch(chat.id, { response })}
+        onSave={(response, selection) => {
+          props.onPatch(chat.id, { response, tools: selection.tools, skills: selection.skills });
+          for (const edit of selection.skillEdits) {
+            props.onSaveSkill?.(edit.id, { triggerRule: edit.triggerRule, stateless: edit.stateless });
+          }
+        }}
       />
     </div>
   );

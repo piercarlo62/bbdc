@@ -115,15 +115,103 @@ function samePath(left: string, right: string): boolean {
   return norm(left) === norm(right);
 }
 
-/** A skill's own instructions, for the message being answered. Its trigger phrase has to appear. */
+/**
+ * Evaluate a trigger rule: phrases joined by AND / OR, parentheses allowed, case-insensitive
+ * substring matching (quote a phrase that contains a space). Empty or invalid rules never match.
+ */
+export function triggerMatches(rule: string, text: string): boolean {
+  const expression = rule.trim();
+  if (!expression) return false;
+  const haystack = text.toLowerCase();
+  const tokens: string[] = [];
+  let index = 0;
+  while (index < expression.length) {
+    const character = expression[index];
+    if (/\s/.test(character)) {
+      index += 1;
+      continue;
+    }
+    if (character === "(" || character === ")") {
+      tokens.push(character);
+      index += 1;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      const quote = character;
+      index += 1;
+      let phrase = "";
+      while (index < expression.length && expression[index] !== quote) {
+        phrase += expression[index];
+        index += 1;
+      }
+      index += 1;
+      if (phrase.trim()) tokens.push(phrase.trim().toLowerCase());
+      continue;
+    }
+    let word = "";
+    while (index < expression.length && !/[\s()]/.test(expression[index])) {
+      word += expression[index];
+      index += 1;
+    }
+    const upper = word.toUpperCase();
+    tokens.push(upper === "AND" || upper === "OR" ? upper : word.toLowerCase());
+  }
+
+  let position = 0;
+  const peek = (): string | undefined => tokens[position];
+  const atom = (): boolean => {
+    const token = peek();
+    if (token === undefined) return false;
+    if (token === "(") {
+      position += 1;
+      const value = or();
+      if (peek() === ")") position += 1;
+      return value;
+    }
+    position += 1;
+    return haystack.includes(token);
+  };
+  const and = (): boolean => {
+    let value = atom();
+    while (peek() === "AND") {
+      position += 1;
+      const right = atom();
+      value = value && right;
+    }
+    return value;
+  };
+  const or = (): boolean => {
+    let value = and();
+    while (peek() === "OR") {
+      position += 1;
+      const right = and();
+      value = value || right;
+    }
+    return value;
+  };
+  return or();
+}
+
+/** A skill fires when its name is called out, or when its rule (or legacy triggers) match. */
+export function skillMatches(skill: Skill, text: string): boolean {
+  const needle = text.toLowerCase();
+  const name = skill.name.trim().toLowerCase();
+  if (name && needle.includes(name)) return true;
+  const rule = (skill.triggerRule ?? "").trim();
+  if (rule) return triggerMatches(rule, text);
+  const triggers = (skill.triggers ?? []).map((trigger) => trigger.trim().toLowerCase()).filter(Boolean);
+  return triggers.some((trigger) => needle.includes(trigger));
+}
+
+/** The skills usable for this message: chat selection, workspace, enablement and trigger rule. */
 export function skillsForMessage(config: McvConfig, chat: Chat, text: string): Skill[] {
   if ((config.toolGroupsOff ?? []).includes("skills")) return [];
-  const needle = text.toLowerCase();
+  const selected = chat.skills && chat.skills.length > 0 ? new Set(chat.skills) : null;
   return listSkills().filter((skill) => {
     if (skill.enabled === false || !skill.body.trim()) return false;
+    if (selected && !selected.has(skill.id)) return false;
     if (skill.onlyIn && !samePath(skill.onlyIn, chat.workspace)) return false;
-    const triggers = (skill.triggers ?? []).map((trigger) => trigger.trim().toLowerCase()).filter(Boolean);
-    return triggers.some((trigger) => needle.includes(trigger));
+    return skillMatches(skill, text);
   });
 }
 
@@ -210,11 +298,14 @@ export class AgentLoop {
       }
       tracker.snapshot();
       // Which saved skills apply is known before the first token: announce them while the answer streams.
-      const turnSkills = skillsForMessage(this.deps.config, chat, text).map((skill) => skill.name);
+      const matchedSkills = skillsForMessage(this.deps.config, chat, text);
+      const turnSkills = matchedSkills.map((skill) => skill.name);
       for (const name of turnSkills) this.deps.emit(chat.id, { kind: "skill", skill: name });
+      // A stateless skill infers from this message only: the request drops everything before it.
+      const stateless = matchedSkills.some((skill) => skill.stateless === true);
       let failure: unknown = null;
       try {
-        await this.runLoop(chat, client, signal, tracker, turnStartedAt, text, turnSkills);
+        await this.runLoop(chat, client, signal, tracker, turnStartedAt, text, turnSkills, stateless);
       } catch (e) {
         failure = e;
       }
@@ -234,7 +325,7 @@ export class AgentLoop {
             this.deps.emit(chat.id, { kind: "compaction", message: "Context overflow: compacted the chat and retrying" });
             failure = null;
             try {
-              await this.runLoop(chat, client, signal, tracker, turnStartedAt, text, turnSkills);
+              await this.runLoop(chat, client, signal, tracker, turnStartedAt, text, turnSkills, stateless);
             } catch (e) {
               failure = e;
             }
@@ -271,12 +362,30 @@ export class AgentLoop {
     session?.abort?.abort();
   }
 
-  private buildMessages(chat: Chat, text: string): unknown[] {
-    const tools = this.deps.registry.list().map((tool) => tool.name);
+  /** Names of the tools this chat may use: everything registered, or just the chat's selection. */
+  private toolNames(chat: Chat): string[] {
+    const all = this.deps.registry.list().map((tool) => tool.name);
+    const selected = chat.tools && chat.tools.length > 0 ? new Set(chat.tools) : null;
+    return selected ? all.filter((name) => selected.has(name)) : all;
+  }
+
+  private toolSchemas(chat: Chat): Array<{ type: "function"; function: { name: string } }> {
+    const selected = chat.tools && chat.tools.length > 0 ? new Set(chat.tools) : null;
+    const schemas = this.deps.registry.schemas();
+    return selected ? schemas.filter((schema) => selected.has(schema.function.name)) : schemas;
+  }
+
+  private isToolSelected(chat: Chat, name: string): boolean {
+    return !chat.tools || chat.tools.length === 0 || chat.tools.includes(name);
+  }
+
+  private buildMessages(chat: Chat, text: string, statelessStart: number | null = null): unknown[] {
+    const tools = this.toolNames(chat);
     const messages: unknown[] = [
       { role: "system", content: systemPrompt(chat, this.deps.config, tools, text) },
     ];
-    for (const message of chat.messages) messages.push(this.toApiMessage(message));
+    const history = statelessStart === null ? chat.messages : chat.messages.slice(Math.max(0, statelessStart));
+    for (const message of history) messages.push(this.toApiMessage(message));
     return messages;
   }
 
@@ -338,8 +447,8 @@ export class AgentLoop {
     try {
       // The fixed part of every request: system prompt, skills and the full tool schemas. Tool
       // schemas alone can be tens of thousands of tokens, so measuring without them under-counts.
-      const tools = chat.useTools && chat.mode !== "chat" ? JSON.stringify(this.deps.registry.schemas()) : "";
-      const prompt = `${systemPrompt(chat, this.deps.config, this.deps.registry.list().map((tool) => tool.name), text)}\n${tools}`;
+      const tools = chat.useTools && chat.mode !== "chat" ? JSON.stringify(this.toolSchemas(chat)) : "";
+      const prompt = `${systemPrompt(chat, this.deps.config, this.toolNames(chat), text)}\n${tools}`;
       overheadTokens = (await client.tokenize(prompt)).length;
     } catch {
       overheadTokens = null;
@@ -385,7 +494,16 @@ export class AgentLoop {
     turnStartedAt: number,
     text: string,
     turnSkills: string[],
+    stateless: boolean,
   ): Promise<void> {
+    // Stateless skills infer from the current message plus this turn's tool traffic, not the history.
+    const turnStartIndex = (): number | null => {
+      if (!stateless) return null;
+      for (let index = chat.messages.length - 1; index >= 0; index -= 1) {
+        if (chat.messages[index].role === "user") return index;
+      }
+      return 0;
+    };
     let round = 0;
     let correctedMarkup = false;
     let lastRefusedKey = "";
@@ -411,9 +529,7 @@ export class AgentLoop {
           this.deps.logger.warn(`compaction failed: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
-      this.deps.logger.info(
-        `request tools: ${useTools ? this.deps.registry.list().map((tool) => tool.name).join(", ") : "(off)"}`,
-      );
+      this.deps.logger.info(`request tools: ${useTools ? this.toolNames(chat).join(", ") : "(off)"}`);
       const modelName = chat.model ?? this.deps.getModel();
       const modelConfig =
         this.deps.config.models.find((m) => (m.alias || path.basename(m.model)) === modelName) ??
@@ -436,8 +552,8 @@ export class AgentLoop {
         : 0;
       const res = await client.chatCompletion({
         model: modelName,
-        messages: this.buildMessages(chat, text),
-        tools: useTools ? this.deps.registry.schemas() : undefined,
+        messages: this.buildMessages(chat, text, turnStartIndex()),
+        tools: useTools ? this.toolSchemas(chat) : undefined,
         stream: true,
         session_id: chat.sessionId,
         reasoning_effort: reasoningEffort,
@@ -634,6 +750,9 @@ export class AgentLoop {
     deliverables: Deliverable[] = [],
     tracker: WorkspaceTracker,
   ): Promise<ToolResult> {
+    if (!this.isToolSelected(chat, call.name)) {
+      return { ok: false, content: `${call.name} is not available in this chat` };
+    }
     const tool = this.deps.registry.get(call.name);
     const parsed = typeof call.arguments === "string" ? parseArgs(call.arguments) : { ok: true as const, args: call.arguments };
     if (!parsed.ok) {

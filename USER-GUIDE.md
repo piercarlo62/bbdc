@@ -114,10 +114,18 @@ Every turn is checkpointed in a private git repository for that chat (`%APPDATA%
 - **Blocked folders**: paths the assistant may never read or write, in any mode.
 
 **Skills** (sidebar) are instruction packs you write yourself: a name, a description, the instructions and
-optional trigger phrases and a workspace restriction. When an enabled skill's trigger phrase appears in
-your message, its full instructions are added to that answer, and the chat shows which skills were used
-(✦ skill, while it streams and on the saved message). Without trigger phrases a skill is only listed for
-the model to consider.
+optional trigger phrases and a workspace restriction. A skill fires when its trigger rule matches your
+message — a phrase, or a combination joined with AND / OR, for example `spelling AND "email"` — or when
+you name the skill. Its full instructions are then added to that answer, and the chat shows which skills
+were used (✦ skill, while it streams and on the saved message). A **Stateless** skill answers from the
+current message alone, without the earlier conversation.
+
+**Per-chat settings** live in the chat header → ⋯ → *Response settings*:
+
+- **Tools**: with no selection the chat can use every registered tool; pick a few and only those are
+  offered (and accepted) in that chat.
+- **Skills**: choose which enabled skills this chat may use, and edit each one's trigger rule and
+  Stateless switch right there.
 
 ## 8. Monitor, logs and diagnostics
 

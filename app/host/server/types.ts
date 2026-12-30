@@ -42,6 +42,10 @@ export interface Skill {
   triggers: string[];
   enabled: boolean;
   onlyIn: string | null;
+  /** Rule expression (terms joined by AND / OR, parentheses allowed); empty falls back to triggers. */
+  triggerRule?: string;
+  /** Infer from the current message only, without the chat history. */
+  stateless?: boolean;
   source: "created" | "added";
   createdAt: number;
   updatedAt: number;
@@ -285,6 +289,10 @@ export interface Chat {
   response?: ChatResponseSettings;
   model: string | null;
   messages: ChatMessage[];
+  /** Skill ids available to this chat; empty or missing means every globally enabled skill. */
+  skills?: string[];
+  /** Tool names available to this chat; empty or missing means every registered tool. */
+  tools?: string[];
   createdAt: number;
   updatedAt: number;
 }

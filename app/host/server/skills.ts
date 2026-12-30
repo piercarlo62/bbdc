@@ -37,6 +37,8 @@ export function createSkill(input: Partial<Skill> = {}): Skill {
     description: input.description?.trim() ?? "",
     body: input.body ?? "",
     triggers: input.triggers ?? [],
+    triggerRule: input.triggerRule?.trim() ?? "",
+    stateless: input.stateless ?? false,
     enabled: input.enabled ?? true,
     onlyIn: input.onlyIn ?? null,
     source: input.source ?? "created",

@@ -8,7 +8,7 @@ import { createSkill, deleteSkill } from "../server/skills.js";
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcv-skills-"));
 process.env.MCV_DATA_DIR = dataDir;
 
-import { AgentLoop, systemPrompt } from "../server/agent/loop.js";
+import { AgentLoop, skillMatches, skillsForMessage, systemPrompt, triggerMatches } from "../server/agent/loop.js";
 import { defaultConfig } from "../server/config.js";
 import { SessionManager } from "../server/agent/sessions.js";
 import { createToolRegistry } from "../server/agent/tools/index.js";
@@ -153,5 +153,37 @@ describe("skill instructions in the system prompt", () => {
     const off = { ...config, toolGroupsOff: ["skills"] };
     expect(systemPrompt(chat, off, [], "spelling")).not.toContain("Saved skill");
     deleteSkill(skill.id);
+  });
+});
+
+describe("skill trigger rules", () => {
+  it("evaluates AND, OR, parentheses and quoted phrases", () => {
+    expect(triggerMatches("spelling", "estrai la email dal seguente spelling")).toBe(true);
+    expect(triggerMatches("spelling AND email", "spelling of my email")).toBe(true);
+    expect(triggerMatches("spelling AND email", "just spelling")).toBe(false);
+    expect(triggerMatches("email OR address", "an address please")).toBe(true);
+    expect(triggerMatches("(spelling OR address) AND email", "spelling the email")).toBe(true);
+    expect(triggerMatches('"extract email" OR address', "please extract email now")).toBe(true);
+    expect(triggerMatches("", "anything")).toBe(false);
+  });
+
+  it("fires on the skill name even when the rule does not match", () => {
+    const skill = makeSkill({ name: "Extract Email", triggerRule: "spelling AND email" });
+    expect(skillMatches(skill, "extract email please")).toBe(true);
+    expect(skillMatches(skill, "something unrelated")).toBe(false);
+    deleteSkill(skill.id);
+  });
+
+  it("respects the chat's own skill selection and exposes stateless skills", () => {
+    const first = makeSkill({ name: "First", triggerRule: "alpha", stateless: true });
+    const second = makeSkill({ name: "Second", triggerRule: "alpha" });
+    const restricted = { ...chat, skills: [first.id] } as Chat;
+    const matched = skillsForMessage(config, restricted, "alpha please");
+    expect(matched.map((skill) => skill.name)).toEqual(["First"]);
+    expect(matched[0].stateless).toBe(true);
+    const all = skillsForMessage(config, chat, "alpha please").map((skill) => skill.name);
+    expect(all).toEqual(expect.arrayContaining(["First", "Second"]));
+    deleteSkill(first.id);
+    deleteSkill(second.id);
   });
 });

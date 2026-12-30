@@ -559,6 +559,12 @@ export class ApiServer {
         case "skills.list":
           send(ws, { type: "skills.list", skills: listSkills() });
           return;
+        case "tools.list":
+          send(ws, {
+            type: "tools.list",
+            tools: this.opts.registry.list().map((tool) => ({ name: tool.name, description: tool.description })),
+          });
+          return;
         case "skills.save": {
           const saved = msg.id ? updateSkill(String(msg.id), msg.patch ?? {}) : createSkill(msg.patch ?? {});
           send(ws, { type: "skills.list", skills: listSkills() });
@@ -722,6 +728,13 @@ export class ApiServer {
           if (typeof msg.thinkingBudget === "number" && msg.thinkingBudget >= 0) chat.thinkingBudget = Math.round(msg.thinkingBudget);
           if (msg.response && typeof msg.response === "object") chat.response = { ...chat.response, ...(msg.response as Record<string, unknown>) };
           if (typeof msg.workspace === "string" && msg.workspace.trim()) chat.workspace = msg.workspace;
+          // Per-chat scopes: an empty array means "everything", so null clears the selection too.
+          if (Array.isArray(msg.tools) || msg.tools === null) {
+            chat.tools = Array.isArray(msg.tools) ? msg.tools.map(String).filter(Boolean) : undefined;
+          }
+          if (Array.isArray(msg.skills) || msg.skills === null) {
+            chat.skills = Array.isArray(msg.skills) ? msg.skills.map(String).filter(Boolean) : undefined;
+          }
           this.opts.store.save(chat);
           send(ws, { type: "chat.get", chat });
           return;

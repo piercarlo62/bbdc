@@ -81,6 +81,7 @@ export function App() {
   const resizing = useRef<{ startX: number; startWidth: number } | null>(null);
   const [monitor, setMonitor] = useState<MonitorSnapshot | null>(null);
   const [skillsList, setSkillsList] = useState<Skill[]>([]);
+  const [availableTools, setAvailableTools] = useState<string[]>([]);
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheck | null>(null);
   const [updateVersions, setUpdateVersions] = useState<UpdateVersions>({ mcv: [], basalt: [] });
@@ -223,6 +224,9 @@ export function App() {
         case "skills.list":
           setSkillsList(((msg.skills as Skill[]) ?? []).map(normalizeSkill));
           break;
+        case "tools.list":
+          setAvailableTools(((msg.tools as Array<{ name: string }>) ?? []).map((tool) => tool.name));
+          break;
         case "skills.saved":
           setNotice(msg.skill ? `Skill “${(msg.skill as Skill).name}” saved` : null);
           break;
@@ -334,9 +338,14 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (view !== "skills") return;
-    clientRef.current?.send({ type: "skills.list" });
+    if (view === "skills") clientRef.current?.send({ type: "skills.list" });
+    if (view === "chat") clientRef.current?.send({ type: "tools.list" });
   }, [view]);
+
+  useEffect(() => {
+    // Saving settings rebuilds the tool registry: pick up the new list.
+    clientRef.current?.send({ type: "tools.list" });
+  }, [config]);
 
   useEffect(() => {
     clientRef.current?.send({ type: "ffmpeg.probe" });
@@ -850,6 +859,9 @@ export function App() {
             streaming={streaming}
             config={config}
             basalt={basalt}
+            availableTools={availableTools}
+            skillsList={skillsList}
+            onSaveSkill={(id, patch) => saveSkill({ id, ...patch })}
             checkpoints={checkpoints}
             checkpointStatus={checkpointStatus}
             onSend={sendMessage}
