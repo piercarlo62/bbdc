@@ -52,7 +52,9 @@ interface Props {
   onDelete: (chatId: string) => void;
   onBranch: (chatId: string, index: number) => void;
   onRewind: (chatId: string, index: number) => void;
-  composerSeed: { text: string; nonce: number } | null;
+  composerSeed: { text: string; nonce: number; chatId?: string } | null;
+  /** Clears the seed once it has been applied, so it cannot resurface later. */
+  onSeedApplied?: () => void;
   onRefreshCheckpoints: (chatId: string) => void;
   onCreateCheckpoint: (chatId: string) => void;
   onRestoreCheckpoint: (chatId: string, hash: string) => void;
@@ -477,7 +479,12 @@ export function ChatView(props: Props) {
   const seed = props.composerSeed;
   useEffect(() => {
     if (!seed) return;
+    // A seed belongs to one chat and is used once: switching views must never bring an old
+    // prompt back, and another chat must not receive this one's.
+    if (seed.chatId && seed.chatId !== chat?.id) return;
     setText(seed.text);
+    props.onSeedApplied?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seed]);
 
   useEffect(() => {

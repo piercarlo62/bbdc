@@ -99,7 +99,7 @@ export function App() {
   })();
   const [view, setView] = useState<View>("chat");
   const [draft, setDraft] = useState<AssistantDraft | null>(null);
-  const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number } | null>(null);
+  const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number; chatId?: string } | null>(null);
   const [toolCards, setToolCards] = useState<Record<string, ToolCard>>({});
   const [streaming, setStreaming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -281,7 +281,7 @@ export function App() {
           setStreaming(false);
           setView("chat");
           const rewindPrompt = typeof msg.rewindPrompt === "string" ? msg.rewindPrompt : null;
-          setComposerSeed(rewindPrompt ? { text: rewindPrompt, nonce: Date.now() } : null);
+          setComposerSeed(rewindPrompt ? { text: rewindPrompt, nonce: Date.now(), chatId: created.id } : null);
           break;
         }
         case "chat.get":
@@ -302,7 +302,7 @@ export function App() {
               : "Rewound: later messages removed. No checkpoint existed for this point, so the files were not changed.",
           );
           const prompt = typeof msg.prompt === "string" && msg.prompt.trim() ? msg.prompt : null;
-          setComposerSeed(prompt ? { text: prompt, nonce: Date.now() } : null);
+          setComposerSeed(prompt ? { text: prompt, nonce: Date.now(), chatId: rewound.id } : null);
           break;
         }
         case "checkpoints.status":
@@ -897,6 +897,7 @@ export function App() {
             onBranch={(chatId, index) => branchChat(chatId, index, false)}
             onRewind={(chatId, index) => branchChat(chatId, index, true)}
             composerSeed={composerSeed}
+            onSeedApplied={() => setComposerSeed(null)}
             onRefreshCheckpoints={refreshCheckpoints}
             onCreateCheckpoint={createCheckpoint}
             onRestoreCheckpoint={restoreCheckpoint}
