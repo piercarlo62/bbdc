@@ -102,6 +102,8 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
+  const [deletingChat, setDeletingChat] = useState<{ id: string; title: string } | null>(null);
+  const deletingChatRef = useRef<{ id: string; title: string } | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [newWorkspace, setNewWorkspace] = useState("");
   const clientRef = useRef<HostClient | null>(null);
@@ -233,7 +235,13 @@ export function App() {
         case "chat.list": {
           const list = ((msg.chats as Chat[]) ?? []).map(normalizeChat);
           setChats(list);
-          if (!activeId.current || !list.some((item) => item.id === activeId.current)) {
+          // The delete finished when the refreshed list no longer holds the chat; stop the spinner.
+          const deleting = deletingChatRef.current;
+          if (deleting && !list.some((item) => item.id === deleting.id)) {
+            deletingChatRef.current = null;
+            setDeletingChat(null);
+          }
+          if (!deletingChatRef.current && (!activeId.current || !list.some((item) => item.id === activeId.current))) {
             if (list.length > 0) selectChat(list[0].id, client);
             else client.send({ type: "chat.create", workspace: "" });
           }
@@ -306,6 +314,10 @@ export function App() {
           setStreaming(false);
           setDraft(null);
           setToolCards({});
+          if (deletingChatRef.current) {
+            deletingChatRef.current = null;
+            setDeletingChat(null);
+          }
           break;
       }
     });
@@ -508,6 +520,14 @@ export function App() {
     const pending = pendingDelete;
     setPendingDelete(null);
     if (!pending) return;
+    // Removing a long chat (its file and its checkpoint repository) can take seconds; keep the
+    // dialog up with a spinner until the refreshed chat list no longer contains it.
+    deletingChatRef.current = pending;
+    setDeletingChat(pending);
+    window.setTimeout(() => {
+      deletingChatRef.current = null;
+      setDeletingChat(null);
+    }, 20_000);
     clientRef.current?.send({ type: "chat.delete", chatId: pending.id });
     if (activeId.current === pending.id) {
       activeId.current = null;
@@ -909,6 +929,17 @@ export function App() {
             <div className="approval-actions">
               <button onClick={() => setPendingDelete(null)}>Cancel</button>
               <button className="danger" onClick={confirmDeleteChat}>Delete chat</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {deletingChat && (
+        <div className="approval-backdrop">
+          <div className="approval-card">
+            <h3>Deleting chat</h3>
+            <div className="approval-progress">
+              <span className="spinner" aria-hidden="true" />
+              <span>Deleting “{deletingChat.title}” — removing the chat and its checkpoints…</span>
             </div>
           </div>
         </div>
