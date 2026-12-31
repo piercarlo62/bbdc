@@ -305,6 +305,20 @@ export function SettingsView({
     setModels((list) => list.map((m, i) => (i === index ? { ...m, ...patch } : m)));
   };
 
+  /** A pack's own KV recommendation wins unless the user already picked one it accepts. */
+  const kvFor = (entry: AvailableModel | undefined, current: string | undefined): string => {
+    const options = entry?.kvOptions ?? [];
+    if (current && options.includes(current)) return current;
+    return options[0] ?? "";
+  };
+
+  /** Only packs that take images or video get a --vision flag. */
+  const visionFor = (entry: AvailableModel | undefined, current: string | undefined): string => {
+    const inputs = entry?.input ?? [];
+    if (!inputs.some((kind) => kind === "image" || kind === "video")) return "";
+    return current || "dynamic";
+  };
+
   /** The section holds one model: the selector chooses it, switching keeps the tuned values. */
   const chooseModelFile = (file: string) => {
     const entry = available.find((item) => item.file === file);
@@ -317,9 +331,9 @@ export function SettingsView({
         model: file,
         alias: entry.name ?? entry.id,
         gpu: current?.gpu || "0",
-        kv: current?.kv || "int8",
+        kv: kvFor(entry, current?.kv),
         maxContext: Math.min(context, cap),
-        vision: current?.vision || "dynamic",
+        vision: visionFor(entry, current?.vision),
         effort: current?.effort || "default",
         pack: entry.pack ?? current?.pack,
       },
@@ -544,9 +558,9 @@ export function SettingsView({
                       model: file,
                       alias: entry?.name ?? aliasOf(file),
                       gpu: "0",
-                      kv: "int8",
+                      kv: kvFor(entry, undefined),
                       maxContext: entry?.maxContext || 131_072,
-                      vision: "dynamic",
+                      vision: visionFor(entry, undefined),
                       effort: "default",
                       pack: entry?.pack ?? undefined,
                     },
@@ -616,10 +630,17 @@ export function SettingsView({
                   <label className="field">
                     <span>KV cache</span>
                     <select value={m.kv} onChange={(e) => updateModel(i, { kv: e.target.value })}>
-                      {(catalogEntry?.kvOptions ?? ["int8", "fp16", "nvfp4"]).map((value) => (
+                      <option value="">Automatic</option>
+                      {(catalogEntry?.kvOptions ?? []).map((value) => (
                         <option key={value} value={value}>{value}</option>
                       ))}
+                      {m.kv && !(catalogEntry?.kvOptions ?? []).includes(m.kv) ? (
+                        <option value={m.kv}>{m.kv} (not offered by this pack)</option>
+                      ) : null}
                     </select>
+                    <small className="hint">
+                      Empty leaves the engine default; not every model accepts every format.
+                    </small>
                   </label>
                   <label className="field">
                     <span>Max context</span>

@@ -37,6 +37,11 @@ offered. Each row shows:
 | Edit | alias, GPU index, KV cache, max context, thinking level |
 | Remove | forget the model (the file stays on disk) |
 
+The KV cache picker offers only what that pack accepts and starts on **Automatic** (the engine's own
+default), because Basalt refuses a format a model does not support — DeepSeek wants `fp8`, Hy4 `fp8`,
+ERNIE and Gemma `fp8`/`fp16`, GLM `fp16` only. PLE I/O is not written unless you ask for it: it exists
+only for the models with an n-gram table (Qwen4 35B A3B, DeepSeek V4.1 Flash, Hy4-flash).
+
 **Downloads** lists every model in the Basalt catalog that is not on disk yet, with a **Download** button
 on the right. While a download runs the button is disabled and a bar shows the exact state: bytes fetched of
 the total, current speed and the estimated time left. Downloads continue in the background and **resume

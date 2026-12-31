@@ -82,10 +82,13 @@ function normalizeModel(raw: unknown): BasaltModelConfig | null {
     model,
     alias: asString(m.alias, path.basename(model).replace(/\.[^.]+$/, "")),
     gpu: asString(m.gpu, "0"),
-    kv: asString(m.kv, "int8"),
+    // Empty means "leave it out": Basalt only accepts --kv on the models that support it.
+    kv: asString(m.kv, ""),
     maxContext: asNumber(m.maxContext, 131072),
     vision: asString(m.vision, "dynamic"),
-    pleIo: asString(m.pleIo, "ram"),
+    // Empty means "leave it out": --ple-io exists only for the models with an n-gram table
+    // (Qwen4-35B-A3B, DeepSeek-V4.1-Flash, Hy4-flash).
+    pleIo: asString(m.pleIo, ""),
     mmapExperts: asBool(m.mmapExperts, false),
     effort: asString(m.effort, "").trim() || undefined,
     pack: asString(m.pack, "").trim() || undefined,
@@ -244,7 +247,15 @@ export function loadConfig(dir?: string): McvConfig {
   const file = configPath(dir);
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    return normalizeConfig(raw);
+    const config = normalizeConfig(raw);
+    // --ple-io exists only for the models with an n-gram table (Qwen4-35B-A3B, DeepSeek-V4.1-Flash,
+    // Hy4-flash); BBDC used to write "ram" for every model, which made the others refuse to load.
+    // Basalt's own default is "direct", so drop the stale value once and let users opt back in.
+    if (config.models.some((model) => model.pleIo)) {
+      for (const model of config.models) delete model.pleIo;
+      saveConfig(config, dir);
+    }
+    return config;
   } catch {
     return defaultConfig();
   }

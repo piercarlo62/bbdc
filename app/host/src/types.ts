@@ -20,6 +20,8 @@ export interface AvailableModel {
   name: string;
   file: string | null;
   downloaded: boolean;
+  /** The catalog's inputs; without image/video the model gets no --vision flag. */
+  input?: string[];
   pack: string | null;
   maxContext: number;
   /** KV cache choices the catalog recommends for this model. */

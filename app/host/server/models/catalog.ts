@@ -102,6 +102,8 @@ export interface AvailableModel {
   name: string;
   file: string | null;
   downloaded: boolean;
+  /** The catalog's inputs (text, image, video); no vision means no --vision flag. */
+  input: string[];
   pack: string | null;
   maxContext: number;
   kvOptions: string[];
@@ -143,6 +145,7 @@ export function availableModels(config: McvConfig): AvailableModel[] {
       name: entry.name,
       file: match ? match[1] : null,
       downloaded: !!match,
+      input: entry.input ?? [],
       pack: entry.pack,
       maxContext: entry.maxContext,
       kvOptions: [...new Set([...(entry.recommend?.kv ?? []), ...DEFAULT_KV])].filter(Boolean),
@@ -175,7 +178,17 @@ export function availableModels(config: McvConfig): AvailableModel[] {
     const lower = stem.toLowerCase();
     const matched = [...known].some((key) => lower === key || lower.startsWith(key));
     if (!matched) {
-      list.push({ id: stem, name: stem, file, downloaded: true, pack: null, maxContext: 0, kvOptions: [...DEFAULT_KV], contextOptions: contextOptionsFor(131_072) });
+      list.push({
+        id: stem,
+        name: stem,
+        file,
+        downloaded: true,
+        input: [],
+        pack: null,
+        maxContext: 0,
+        kvOptions: [...DEFAULT_KV],
+        contextOptions: contextOptionsFor(131_072),
+      });
     }
   }
   return list;
