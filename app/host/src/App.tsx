@@ -302,9 +302,14 @@ export function App() {
           setComposerSeed(rewindPrompt ? { text: rewindPrompt, nonce: Date.now(), chatId: created.id } : null);
           break;
         }
-        case "chat.get":
-          if (msg.chat?.id === activeId.current) setChat(normalizeChat(msg.chat as Chat));
+        case "chat.get": {
+          if (msg.chat?.id !== activeId.current) break;
+          setChat(normalizeChat(msg.chat as Chat));
+          // The host knows whether this chat is still generating: coming back from another view must
+          // not unlock the composer while an answer runs.
+          if (typeof msg.busy === "boolean") setStreaming(msg.busy);
           break;
+        }
         case "chat.rewound": {
           const rewound = normalizeChat(msg.chat as Chat);
           activeId.current = rewound.id;
@@ -377,7 +382,13 @@ export function App() {
 
   useEffect(() => {
     if (view === "skills") clientRef.current?.send({ type: "skills.list" });
-    if (view === "chat") clientRef.current?.send({ type: "tools.list" });
+    if (view === "chat") {
+      const client = clientRef.current;
+      if (!client) return;
+      client.send({ type: "tools.list" });
+      // Coming back mid-answer: re-read the chat so a still-running turn locks the composer again.
+      if (activeId.current) client.send({ type: "chat.get", chatId: activeId.current });
+    }
   }, [view]);
 
   useEffect(() => {
@@ -539,7 +550,7 @@ export function App() {
     setView("chat");
     setDraft(null);
     setToolCards({});
-    setStreaming(false);
+    // The chat.get above reports whether this chat is still generating; do not guess.
   }
 
   function openNewChat() {

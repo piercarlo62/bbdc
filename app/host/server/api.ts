@@ -605,7 +605,9 @@ export class ApiServer {
         case "chat.get": {
           const chat = this.opts.store.get(String(msg.chatId));
           if (chat && this.backfillChat(chat)) this.opts.store.save(chat);
-          send(ws, { type: "chat.get", chat });
+          // Whether the host is still generating for this chat, so the client keeps the composer
+          // locked when it comes back from another view mid-answer.
+          send(ws, { type: "chat.get", chat, busy: this.opts.sessions.isBusy(String(msg.chatId)) });
           return;
         }
         case "chat.create": {
