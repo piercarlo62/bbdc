@@ -64,6 +64,8 @@ export function App() {
   const [available, setAvailable] = useState<AvailableModel[]>([]);
   const [hfFound, setHfFound] = useState(false);
   const [downloads, setDownloads] = useState<DownloadEntry[]>([]);
+  const downloadsRef = useRef<DownloadEntry[]>([]);
+  const scanTimer = useRef<number | null>(null);
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [checkpointStatus, setCheckpointStatus] = useState<CheckpointStatus | null>(null);
   const [previews, setPreviews] = useState<PreviewArtifact[]>([]);
@@ -173,9 +175,25 @@ export function App() {
           setAvailable((msg.available as AvailableModel[]) ?? []);
           setHfFound(!!msg.hfFound);
           break;
-        case "downloads.status":
-          setDownloads((msg.downloads as DownloadEntry[]) ?? []);
+        case "downloads.status": {
+          const next = (msg.downloads as DownloadEntry[]) ?? [];
+          const previous = downloadsRef.current;
+          downloadsRef.current = next;
+          setDownloads(next);
+          // A row that finished or disappeared means the models folder changed: re-read it so the
+          // model shows up in the configured-models picker instead of lingering in Downloads.
+          const changed =
+            next.length !== previous.length ||
+            next.some((entry) => {
+              const before = previous.find((item) => item.id === entry.id);
+              return !before || before.state !== entry.state;
+            });
+          if (changed) {
+            if (scanTimer.current) window.clearTimeout(scanTimer.current);
+            scanTimer.current = window.setTimeout(() => clientRef.current?.send({ type: "models.available" }), 400);
+          }
           break;
+        }
         case "monitor.tick":
           setMonitor(msg.snapshot as MonitorSnapshot);
           break;

@@ -227,11 +227,27 @@ export class Downloads {
     if (!entry) return;
     if (token !== undefined && entry.runToken !== token) return; // a newer run owns the entry
     entry.taskRunning = false;
-    entry.state = ok ? "done" : "interrupted";
-    entry.error = ok ? null : (error ?? "download interrupted — resume to continue");
     entry.updated = Date.now();
+    if (ok) {
+      // The pack is complete and sits in the models folder: it belongs to the model list now,
+      // not to a Downloads row that would otherwise stay on screen forever.
+      this.entries.delete(id);
+      this.save();
+      this.logger.info(`download ${id}: done`);
+      return;
+    }
+    entry.state = "interrupted";
+    entry.error = error ?? "download interrupted â€” resume to continue";
     this.save();
-    this.logger.info(`download ${id}: ${entry.state}`);
+    this.logger.warn(`download ${id}: ${entry.state} (${entry.error})`);
+  }
+
+  /** Forget a finished or abandoned row (the files stay where they are). */
+  remove(id: string): void {
+    if (!this.entries.has(id)) return;
+    this.entries.delete(id);
+    this.save();
+    this.logger.info(`download ${id}: removed from the list`);
   }
 
   async resume(id: string): Promise<{ ok: boolean; error?: string }> {
@@ -284,6 +300,8 @@ export class Downloads {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, "utf8")) as StoredEntry[];
       for (const entry of raw) {
+        // A finished row has nothing left to resume; the pack itself is what remains.
+        if (entry?.state === "done") continue;
         if (entry && typeof entry.id === "string") {
           this.entries.set(entry.id, {
             ...entry,
