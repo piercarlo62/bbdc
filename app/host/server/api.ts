@@ -250,7 +250,11 @@ export class ApiServer {
           send(ws, { type: "basalt.state", state: this.opts.lifecycle.getState() });
           return;
         case "basalt.start": {
-          const result = await this.opts.lifecycle.start({ load: msg.load !== false });
+          // A cold pack on a slow disk can take well over ten minutes; do not give up on it.
+          const result = await this.opts.lifecycle.start({
+            load: msg.load !== false,
+            timeoutMs: typeof msg.timeoutMs === "number" ? msg.timeoutMs : 30 * 60_000,
+          });
           send(ws, { type: "basalt.state", state: this.opts.lifecycle.getState(), result });
           return;
         }

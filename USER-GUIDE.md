@@ -40,7 +40,9 @@ offered. Each row shows:
 The KV cache picker offers only what that pack accepts and starts on **Automatic** (the engine's own
 default), because Basalt refuses a format a model does not support — DeepSeek wants `fp8`, Hy4 `fp8`,
 ERNIE and Gemma `fp8`/`fp16`, GLM `fp16` only. PLE I/O is not written unless you ask for it: it exists
-only for the models with an n-gram table (Qwen4 35B A3B, DeepSeek V4.1 Flash, Hy4-flash).
+only for the models with an n-gram table (Qwen4 35B A3B, Qwen3.8 Flash-Next, DeepSeek V4.1 Flash,
+Hy4-flash) — those default to keeping the table in RAM, because reading it back from a slow disk while
+the engine warms up can push the start past the engine's ready deadline.
 
 **Downloads** lists every model in the Basalt catalog that is not on disk yet, with a **Download** button
 on the right. While a download runs the button is disabled and a bar shows the exact state: bytes fetched of

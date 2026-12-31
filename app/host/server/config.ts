@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { configPath, dataDir, ensureDir, workspaceDefault } from "./paths.js";
+import { hasNgramTable } from "./basalt/ngram.js";
 import type {
   BasaltModelConfig,
   CompactionSettings,
@@ -248,11 +249,14 @@ export function loadConfig(dir?: string): McvConfig {
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     const config = normalizeConfig(raw);
-    // --ple-io exists only for the models with an n-gram table (Qwen4-35B-A3B, DeepSeek-V4.1-Flash,
-    // Hy4-flash); BBDC used to write "ram" for every model, which made the others refuse to load.
-    // Basalt's own default is "direct", so drop the stale value once and let users opt back in.
-    if (config.models.some((model) => model.pleIo)) {
-      for (const model of config.models) delete model.pleIo;
+    // --ple-io exists only for the models with an n-gram table (Qwen4-35B-A3B, Qwen3.8-Flash-Next,
+    // DeepSeek-V4.1-Flash, Hy4-flash); writing it for any other pack makes the engine refuse to
+    // load ("unknown argument"). Drop the stale blanket value from those, and leave it alone for
+    // the n-gram models, where "ram" is the setting that keeps them usable on a slow disk.
+    if (config.models.some((model) => model.pleIo && !hasNgramTable(model.model))) {
+      for (const model of config.models) {
+        if (!hasNgramTable(model.model)) delete model.pleIo;
+      }
       saveConfig(config, dir);
     }
     return config;

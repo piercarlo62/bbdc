@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { basaltConfigPath, ensureDir } from "../paths.js";
+import { hasNgramTable } from "./ngram.js";
 import type { McvConfig } from "../types.js";
 
 export interface BasaltConfigFile {
@@ -32,7 +33,10 @@ export function basaltConfigObject(cfg: McvConfig): BasaltConfigFile {
     if (m.kv) entry.kv = m.kv;
     if (m.maxContext > 0) entry["max-context"] = m.maxContext;
     if (m.vision) entry.vision = m.vision;
-    if (m.pleIo) entry["ple-io"] = m.pleIo;
+    // N-gram models default to keeping their table in host RAM: on a slow disk the "direct" path
+    // re-reads it while the engine warms up and the start can run out of time.
+    const pleIo = m.pleIo || (hasNgramTable(m.model) ? "ram" : "");
+    if (pleIo) entry["ple-io"] = pleIo;
     if (m.mmapExperts) entry["mmap-experts"] = true;
     return entry;
   });

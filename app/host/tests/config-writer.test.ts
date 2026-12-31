@@ -29,6 +29,13 @@ describe("the config handed to Basalt", () => {
     expect(entry).not.toHaveProperty("ple-io");
   });
 
+  it("keeps the n-gram table in RAM for the models that have one", () => {
+    const entry = basaltConfigObject(
+      configWith({ model: "E:/BasaltModels/Qwen4-35B-A3B-NVFP4.basalt" }),
+    ).models[0];
+    expect(entry["ple-io"]).toBe("ram");
+  });
+
   it("writes them when a value is chosen", () => {
     const entry = basaltConfigObject(configWith({ kv: "int8", pleIo: "ram" })).models[0];
     expect(entry.kv).toBe("int8");

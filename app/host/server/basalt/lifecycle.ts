@@ -225,6 +225,10 @@ export class BasaltLifecycle {
     // Prefill readings arrive while the prompt is read; keep the last one for the finished request.
     const prefill = serverPrefillStats(text);
     if (prefill) this.lastPrefillTps = prefill.tokensPerSec;
+    // The engine's own watchdog: say so in the UI instead of leaving it only in the log.
+    if (/engine did not report READY within/i.test(text)) {
+      this.patch({ lastError: text.slice(0, 200) });
+    }
     const done = serverDoneStats(text);
     if (done) {
       this.patch({ stats: { ...done, prefillTps: this.lastPrefillTps, at: Date.now() } });
