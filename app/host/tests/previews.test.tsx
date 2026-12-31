@@ -361,11 +361,14 @@ describe("file previews", () => {
     expect(html).toContain("Done, here is the answer.");
     // The blank bubble never renders (the composer placeholder keeps its own ellipsis).
     expect(html).not.toContain('content md">…');
-    // A file made in a folded step stays reachable: one card, outside the details block.
-    expect(html.match(/<strong>cv\.html<\/strong>/g)).toHaveLength(1);
-    const detailsEnd = html.indexOf("</details>");
-    expect(detailsEnd).toBeGreaterThan(0);
-    expect(html.indexOf("cv.html")).toBeGreaterThan(detailsEnd);
+    // A file written while working goes into the collapsed row, not into its own bubble.
+    expect(html).toContain('class="file-run"');
+    expect(html).toMatch(/>\s*1\s*</);
+    expect(html).toContain("written while working");
+    expect(html).toContain("cv.html");
+    const accordionEnd = html.indexOf("</details>", html.indexOf("file-run"));
+    const stepsStart = html.indexOf('class="steps"');
+    expect(stepsStart).toBeGreaterThan(accordionEnd);
   });
 
   it("renders the Strata-style tool switches with sections", () => {

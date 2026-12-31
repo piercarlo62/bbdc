@@ -18,6 +18,7 @@ import type {
 } from "../types";
 import { CheckpointsPanel } from "./CheckpointsPanel";
 import { FileCard } from "./FileCard";
+import { FilesAccordion } from "./FilesAccordion";
 import { Composer } from "./Composer";
 import { ResponseSettings } from "./ResponseSettings";
 
@@ -306,6 +307,35 @@ function MessageView({ chat, streaming, actions }: { chat: Chat; streaming: bool
   });
   const ownsFile = (index: number, file: Deliverable) => firstSeen.get(file.abs) === index;
 
+  // Which run each message belongs to, and the words that name its finished output. A file the turn
+  // never mentions again is a working file; the ones the answer or the question names stay visible.
+  const runOf = new Map<number, number[]>();
+  for (const run of runs) for (const index of run) runOf.set(index, run);
+  const mentions = (text: string, file: Deliverable): boolean => {
+    const haystack = text.toLowerCase();
+    return (
+      haystack.includes(file.name.toLowerCase()) ||
+      haystack.includes(file.abs.toLowerCase()) ||
+      haystack.includes(file.path.toLowerCase())
+    );
+  };
+  const isFinalFile = (run: number[], file: Deliverable): boolean => {
+    const answer = messages[run[run.length - 1]]?.content ?? "";
+    const question = run[0] > 0 ? (messages[run[0] - 1]?.content ?? "") : "";
+    return mentions(answer, file) || mentions(question, file);
+  };
+  /** The working files of one run: everything it wrote that its answer does not present as output. */
+  const workingFiles = (run: number[]): Deliverable[] => {
+    const files: Deliverable[] = [];
+    for (const index of run) {
+      for (const file of messages[index].deliverables ?? []) {
+        if (!ownsFile(index, file) || isFinalFile(run, file)) continue;
+        files.push(file);
+      }
+    }
+    return files;
+  };
+
   const renderAssistant = (index: number, step: boolean) => {
     const message = messages[index];
     return (
@@ -327,7 +357,10 @@ function MessageView({ chat, streaming, actions }: { chat: Chat; streaming: bool
         ))}
         {message.deliverables?.length && !step ? (
           <div className="deliverables">
-            {message.deliverables.filter((file) => ownsFile(index, file)).map((file: Deliverable) => (
+            {message.deliverables
+              .filter((file) => ownsFile(index, file))
+              .filter((file) => runOf.get(index) && isFinalFile(runOf.get(index)!, file))
+              .map((file: Deliverable) => (
               <FileCard
                 key={file.abs}
                 file={file}
@@ -339,6 +372,24 @@ function MessageView({ chat, streaming, actions }: { chat: Chat; streaming: bool
             ))}
           </div>
         ) : null}
+        {(() => {
+          // A single-step turn can still leave working files: fold those, keep the rest as cards.
+          const run = runOf.get(index);
+          if (step || !run || run.length > 1) return null;
+          const scratch = (message.deliverables ?? []).filter(
+            (file) => ownsFile(index, file) && !isFinalFile(run, file),
+          );
+          if (scratch.length === 0) return null;
+          return (
+            <FilesAccordion
+              files={scratch}
+              workspace={chat.workspace}
+              history={byPath}
+              onPreview={actions.onPreview ?? (() => undefined)}
+              onAttach={actions.onAttach ?? (() => undefined)}
+            />
+          );
+        })()}
         {!step && (
           <div className="msg-meta">
             {typeof message.ts === "number" && (
@@ -419,33 +470,26 @@ function MessageView({ chat, streaming, actions }: { chat: Chat; streaming: bool
         const run = runs.find((group) => group.includes(i));
         if (run && run.length > 1 && run[0] === i) {
           const steps = run.slice(0, -1);
-          // A card belongs to the file, not to the bubble: keep the files of folded
-          // steps visible so the preview is always reachable.
-          const files = steps.flatMap((stepIndex) =>
-            (messages[stepIndex].deliverables ?? []).filter((file) => ownsFile(stepIndex, file)),
-          );
+          // A card belongs to the file, not to the bubble: the working files of the whole run go into
+          // one collapsed row, and only the files its answer presents stay as normal cards.
+          const files = workingFiles(run);
           return (
             <div key={i}>
+              {files.length > 0 && (
+                <FilesAccordion
+                  files={files}
+                  workspace={chat.workspace}
+                  history={byPath}
+                  onPreview={actions.onPreview ?? (() => undefined)}
+                  onAttach={actions.onAttach ?? (() => undefined)}
+                />
+              )}
               <details className="steps">
                 <summary>{run.length - 1} earlier message{run.length > 2 ? "s" : ""} while working</summary>
                 {steps.map((index) => (
                   <div key={index}>{renderAssistant(index, true)}</div>
                 ))}
               </details>
-              {files.length > 0 && (
-                <div className="deliverables">
-                  {files.map((file: Deliverable) => (
-                    <FileCard
-                      key={file.abs}
-                      file={file}
-                      workspace={chat.workspace}
-                      history={byPath.get(file.abs)}
-                      onPreview={actions.onPreview ?? (() => undefined)}
-                      onAttach={actions.onAttach ?? (() => undefined)}
-                    />
-                  ))}
-                </div>
-              )}
             </div>
           );
         }
