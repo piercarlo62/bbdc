@@ -33,3 +33,23 @@ app/host/typeform_questions.txt
 # Local publishing notes
 publish-checklist.md
 bbdc-compaction-failure-review.md
+
+# Scratch folders next to the repository (model research, other tools, test workspaces)
+Assessment/
+Ricette/
+TranscriptionsHandling/
+diagnosi/
+architect/
+LoungeAi/
+nano/
+skills_test/
+.playwright-mcp/
+
+# Model research notes and exported dumps at the root
+community.md
+mistral5.md
+prec_*.md
+quality-suite.md
+qwen4.md
+running.md
+tree.json
